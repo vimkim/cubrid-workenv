@@ -39,6 +39,12 @@ def main():
     env.add_argument('--worktree', type=Path, default=Path.cwd())
     env.add_argument('--preset')
     env.add_argument('--install', type=Path)
+    switch = commands.add_parser('switch-preset', help='switch a ready worktree to another dedicated installation and preset')
+    switch.add_argument('--worktree', type=Path, default=Path.cwd())
+    switch.add_argument('--preset', required=True)
+    switch.add_argument('--install', type=Path, required=True)
+    switch.add_argument('--java-home', type=Path, default=None,
+                        help='JDK for PL (defaults to preserving the recorded java_home)')
     for command in ('reset', 'reset-all'):
         reset = commands.add_parser(command, help='release numeric resources; preserve paths, databases and logs (preview by default)')
         reset.add_argument('--state-home', type=Path, help='allocation namespace (reset defaults to recorded namespace; reset-all to the host default)')
@@ -60,6 +66,9 @@ def main():
         elif args.command == 'env':
             from .loading import emit
             emit(args)
+        elif args.command == 'switch-preset':
+            from .state import switch_preset
+            switch_preset(args)
         elif args.command == 'doctor':
             from .doctor import diagnose
             diagnose(args)

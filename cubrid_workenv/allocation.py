@@ -149,3 +149,25 @@ def allocate(worktree, home, start, end, *, install=None,
         records.append(result)
         atomic_json(path, records)
         return result
+
+
+def update_install(worktree, home, expected_allocation, new_install):
+    with locked(home / 'allocations.lock'):
+        path = home / 'allocations.json'
+        if not path.exists():
+            raise ValueError(f'Allocation registry missing at {path}; run doctor')
+        records = json.loads(path.read_text())
+        if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
+            raise ValueError(f'Invalid allocation registry at {path}; run doctor')
+        matches = [i for i, item in enumerate(records) if item.get('worktree') == str(worktree)]
+        if len(matches) != 1:
+            raise ValueError(f'Expected exactly one allocation for {worktree} in {path}; run doctor')
+        index = matches[0]
+        if records[index] != expected_allocation:
+            raise ValueError(f'Allocation record for {worktree} changed or disagrees with state.json; run doctor')
+        if any(i != index and item.get('install') == str(new_install) for i, item in enumerate(records)):
+            raise ValueError('Selected installation is already allocated to another worktree; select a dedicated installation (PL info files are installation-local)')
+        updated = dict(records[index], install=str(new_install))
+        records[index] = updated
+        atomic_json(path, records)
+        return updated

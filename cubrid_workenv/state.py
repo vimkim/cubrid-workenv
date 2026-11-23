@@ -1,7 +1,8 @@
 """Initialization lifecycle; ready is published only after native creation."""
 import os
 import json
-from .allocation import allocate, atomic_json, locked
+from pathlib import Path
+from .allocation import allocate, atomic_json, locked, update_install
 from .doctor import read_state, ready_problems
 from .runtime import write_environment, write_settings
 from .database import prepare_databases, existing_registry
@@ -88,6 +89,55 @@ def initialize(args):
             raise ValueError(f'Initialization incomplete at {state["stage"]}: {error}; run doctor before manual recovery') from error
         print(f'Initialized {worktree} with {state["install"]} (preset {state["preset"]}).')
         print(f'Source {root / "env.sh"} in bash; use ordinary cubrid and csql commands.')
+
+
+def switch_preset(args):
+    worktree = args.worktree.resolve(strict=True)
+    if not args.preset or not args.preset.strip():
+        raise ValueError('Preset name must be non-empty')
+    root = worktree / '.cub-workenv'
+    if not root.exists():
+        raise ValueError(f'Work environment is uninitialized; run cub-workenv init --worktree {worktree} first')
+    if root.is_symlink():
+        raise ValueError('Refusing a symlinked work environment directory')
+    with locked(root / 'init.lock'):
+        marker = root / 'state.json'
+        if not marker.exists():
+            raise ValueError('Work environment is uninitialized or incomplete; run doctor')
+        state = read_state(worktree)
+        status = state.get('status', 'unknown')
+        if status == 'reset':
+            raise ValueError('Work environment is reset; reinitialize explicitly with init before switching presets')
+        if status != 'ready':
+            raise ValueError(f'Work environment is not ready (status={status}); run doctor')
+        problems = ready_problems(state, worktree)
+        if problems:
+            raise ValueError('Existing environment needs attention: ' + '; '.join(problems) + '; run doctor')
+        if state['allocation'].get('install') != state['install']:
+            raise ValueError('Selected installation differs from allocation installation; run doctor')
+        validate_install(args.install)
+        new_install = str(args.install.resolve())
+        target_java_home = (str(args.java_home.resolve(strict=True))
+                            if args.java_home is not None else state.get('java_home'))
+        if (state['install'] == new_install
+                and state['preset'] == args.preset
+                and state.get('java_home') == target_java_home):
+            print(f'Work environment {worktree} already uses {new_install} (preset {args.preset}); unchanged.')
+            return
+        from .reset import activity_problem
+        reason = activity_problem(state['allocation'])
+        if reason:
+            raise ValueError(f'Cannot switch preset while environment is active: {reason}; stop running CUBRID services first')
+        updated_allocation = update_install(worktree, Path(state['state_home']), state['allocation'], new_install)
+        updated_state = dict(state, install=new_install, preset=args.preset, allocation=updated_allocation)
+        if target_java_home is not None:
+            updated_state['java_home'] = target_java_home
+        atomic_json(marker, updated_state)
+        write_environment(updated_state)
+        print(f'Switched {worktree} from {state["install"]} (preset {state["preset"]}) '
+              f'to {new_install} (preset {args.preset}).')
+        print(f'Reload your shell (direnv reload or source {root / "env.sh"}) '
+              'and verify build-version compatibility with existing databases before starting CUBRID services.')
 
 
 def validate_install(install):

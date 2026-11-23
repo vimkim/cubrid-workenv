@@ -227,6 +227,156 @@ class StateTest(unittest.TestCase):
             self.assertNotIn('Traceback', result.stderr)
         self.assertEqual(before, self.snapshot())
 
+    def require_unshare(self):
+        prefix = ['unshare', '--user', '--map-root-user', '--pid', '--fork', '--mount-proc', '--ipc',
+                  'setpriv', '--bounding-set=-all']
+        probe = subprocess.run([*prefix, 'true'], capture_output=True, text=True)
+        if probe.returncode:
+            self.skipTest('Private PID/IPC namespace unavailable: ' + probe.stderr.strip())
+        return prefix
+
+    def run_switch(self, preset, install, *extra, private=True):
+        cmd = [str(CLI), 'switch-preset', '--worktree', str(self.worktree),
+               '--preset', preset, '--install', str(install), *extra]
+        if private:
+            cmd = [*self.require_unshare(), *cmd]
+        return subprocess.run(cmd, text=True, capture_output=True)
+
+    def test_switch_preset_updates_selection_and_preserves_resources_and_dbs(self):
+        jdk1 = self.root / 'jdk1'
+        jdk2 = self.root / 'jdk2'
+        jdk1.mkdir()
+        jdk2.mkdir()
+        self.assertEqual(self.run_init('--java-home', str(jdk1)).returncode, 0)
+        (self.worktree / '.cub-workenv/db/testdb/log/testdb_lgat').touch()
+        conf = self.worktree / '.cub-workenv/conf/cubrid.conf'
+        conf.write_text(conf.read_text() + '# custom-tuning\n')
+        before_state = json.loads((self.worktree / '.cub-workenv/state.json').read_text())
+        preserved_files = {
+            str(p): p.read_bytes()
+            for folder in ('conf', 'databases')
+            for p in (self.worktree / '.cub-workenv' / folder).rglob('*')
+            if p.is_file()
+        }
+        release_install = self.root / 'install-release'
+        shutil.copytree(self.install, release_install)
+
+        switched = self.run_switch('release', release_install)
+        self.assertEqual(switched.returncode, 0, switched.stderr)
+        self.assertIn('direnv reload', switched.stdout)
+        self.assertIn('env.sh', switched.stdout)
+        self.assertIn('compatibility', switched.stdout)
+
+        after_state = json.loads((self.worktree / '.cub-workenv/state.json').read_text())
+        self.assertEqual(after_state['preset'], 'release')
+        self.assertEqual(after_state['install'], str(release_install))
+        self.assertEqual(after_state['allocation']['install'], str(release_install))
+        self.assertEqual(after_state['java_home'], str(jdk1))
+        for key in ('worktree', 'master_port', 'broker_port', 'broker_master_shm_id', 'broker_appl_server_shm_id', 'tmp'):
+            self.assertEqual(after_state['allocation'][key], before_state['allocation'][key])
+        records = json.loads((self.root / 'host/allocations.json').read_text())
+        self.assertEqual(records, [after_state['allocation']])
+        after_preserved = {
+            str(p): p.read_bytes()
+            for folder in ('conf', 'databases')
+            for p in (self.worktree / '.cub-workenv' / folder).rglob('*')
+            if p.is_file()
+        }
+        self.assertEqual(after_preserved, preserved_files)
+        env_text = (self.worktree / '.cub-workenv/env.sh').read_text()
+        self.assertIn(str(release_install), env_text)
+        self.assertIn('release', env_text)
+
+        doctor = subprocess.run([str(CLI), 'doctor', '--worktree', str(self.worktree),
+                                 '--preset', 'release', '--install', str(release_install)],
+                                text=True, capture_output=True)
+        self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
+
+        updated_jdk = self.run_switch('release_jdk2', release_install, '--java-home', str(jdk2))
+        self.assertEqual(updated_jdk.returncode, 0, updated_jdk.stderr)
+        jdk_state = json.loads((self.worktree / '.cub-workenv/state.json').read_text())
+        self.assertEqual(jdk_state['java_home'], str(jdk2))
+
+    def test_switch_preset_is_idempotent_when_selection_matches(self):
+        self.assertEqual(self.run_init().returncode, 0)
+        before = self.snapshot()
+        result = self.run_switch('debug', self.install / '../install', private=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('unchanged', result.stdout)
+        self.assertEqual(before, self.snapshot())
+
+    def test_switch_preset_refuses_active_port_or_process_without_changes(self):
+        import socket
+        prefix = self.require_unshare()
+        self.assertEqual(self.run_init().returncode, 0)
+        state = json.loads((self.worktree / '.cub-workenv/state.json').read_text())
+        other_install = self.root / 'install-release'
+        shutil.copytree(self.install, other_install)
+        before = self.snapshot()
+
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', state['allocation']['master_port']))
+            listener.listen()
+            blocked_port = self.run_switch('release', other_install)
+            self.assertNotEqual(blocked_port.returncode, 0)
+            self.assertIn('occupied or inaccessible TCP port', blocked_port.stderr)
+            self.assertEqual(before, self.snapshot())
+
+        import os
+        import sys
+        sibling = (
+            'import os, subprocess, sys\n'
+            'env = dict(os.environ, CUBRID_TMP=os.environ["TEST_TMP"], CUBRID_CUBRID_PORT_ID=os.environ["TEST_PORT"])\n'
+            'proc = subprocess.Popen(["/bin/sleep", "30"], env=env)\n'
+            'try:\n'
+            '    res = subprocess.run([os.environ["TEST_CLI"], "switch-preset", "--worktree", os.environ["TEST_WT"], '
+            '"--preset", "release", "--install", os.environ["TEST_INST"]], text=True, capture_output=True)\n'
+            '    sys.stdout.write(res.stdout)\n'
+            '    sys.stderr.write(res.stderr)\n'
+            '    sys.exit(res.returncode)\n'
+            'finally:\n'
+            '    proc.terminate()\n'
+            '    proc.wait(timeout=5)\n'
+        )
+        child_env = dict(
+            os.environ,
+            TEST_TMP=state['allocation']['tmp'],
+            TEST_PORT=str(state['allocation']['master_port']),
+            TEST_CLI=str(CLI),
+            TEST_WT=str(self.worktree),
+            TEST_INST=str(other_install),
+        )
+        blocked_proc = subprocess.run(
+            [*prefix, sys.executable, '-c', sibling],
+            env=child_env, cwd='/', text=True, capture_output=True)
+        self.assertNotEqual(blocked_proc.returncode, 0)
+        self.assertIn('live owner PID', blocked_proc.stderr)
+        self.assertEqual(before, self.snapshot())
+
+    def test_switch_preset_refuses_invalid_install_uninitialized_or_incomplete_state(self):
+        uninit = self.run_switch('release', self.install, private=False)
+        self.assertNotEqual(uninit.returncode, 0)
+        self.assertIn('uninitialized', uninit.stderr)
+        self.assertFalse((self.worktree / '.cub-workenv').exists())
+
+        self.assertEqual(self.run_init().returncode, 0)
+        bad_install = self.root / 'bad-install'
+        (bad_install / 'bin').mkdir(parents=True)
+        before = self.snapshot()
+        bad = self.run_switch('release', bad_install, private=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('cubrid/csql', bad.stderr)
+        self.assertEqual(before, self.snapshot())
+
+        marker = self.worktree / '.cub-workenv/state.json'
+        state = json.loads(marker.read_text())
+        for status in ('preparing', 'reset'):
+            marker.write_text(json.dumps(dict(state, status=status)))
+            before = self.snapshot()
+            res = self.run_switch('release', self.install, private=False)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(before, self.snapshot())
+
 
 if __name__ == '__main__':
     unittest.main()
