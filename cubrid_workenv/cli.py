@@ -49,11 +49,26 @@ def main():
     prune.add_argument('--worktree', type=Path, default=Path.cwd(), help='repository worktree root to inspect')
     prune.add_argument('--state-home', type=Path, help='allocation namespace; defaults to current worktree selection or host default')
     prune.add_argument('--apply', action='store_true', help='remove eligible stale registrations and release their allocations')
+    gc = commands.add_parser('gc', help='reclaim deleted or orphaned allocations across the allocation registry (preview by default)')
+    gc.add_argument('--state-home', type=Path, help='allocation namespace; defaults to host default')
+    gc.add_argument('--apply', action='store_true', help='reclaim eligible allocations from allocations.json')
+    gc.add_argument('--clean-tmp', action='store_true', help='with --apply, remove verified unbound CUBRID sockets and empty TMP directories')
+    deinit = commands.add_parser('deinit', help='safely deinitialize one worktree allocation before deletion or re-init (preview by default)')
+    deinit.add_argument('--worktree', type=Path, default=Path.cwd(), help='worktree to deinitialize')
+    deinit.add_argument('--state-home', type=Path, help='allocation namespace; defaults to recorded state-home or host default')
+    deinit.add_argument('--apply', action='store_true', help='remove the allocation record and clean unbound TMP sockets')
+    deinit.add_argument('--remove-dir', action='store_true', help='with --apply, remove .cub-workenv when free of DB files and unknown entries')
     args = parser.parse_args()
     try:
         if args.command == 'prune':
             from .prune import prune
             prune(args)
+        elif args.command == 'gc':
+            from .lifecycle import gc
+            gc(args)
+        elif args.command == 'deinit':
+            from .lifecycle import deinit
+            deinit(args)
         elif args.command in ('reset', 'reset-all'):
             from .reset import reset
             reset(args)
