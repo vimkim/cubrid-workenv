@@ -50,9 +50,26 @@ def reason(entry, record):
         return f'allocation inspection uncertain: {error}'
 
 
+def note_unregistered_deleted(records, registered_paths, registry):
+    count = sum(
+        1
+        for record in records
+        if isinstance(record.get('worktree'), str)
+        and record['worktree'] not in registered_paths
+        and Path(record['worktree']).is_absolute()
+        and deleted_path(Path(record['worktree']))[0]
+    )
+    if count:
+        print(
+            f'Note: {count} deleted worktree allocation(s) in {registry} are not in `git worktree list`; '
+            'run `cub-workenv gc` to inspect or reclaim them.'
+        )
+
+
 def prune(args):
     root = args.worktree.resolve(strict=True)
     entries = registered(root)
+    registered_paths = {entry['path'] for entry in entries}
     # Git's first record is its main/bare worktree; never remove it.
     candidates = [e for e in entries[1:] if not Path(e['path']).is_dir()]
     selected_home = args.state_home
@@ -69,6 +86,15 @@ def prune(args):
     print(f'Allocation namespace: {home}')
     if not candidates:
         print('No missing linked worktrees to prune.')
+        if registry.exists():
+            try:
+                owned_path(home, directory=True)
+                owned_path(registry)
+                records = json.loads(registry.read_text())
+                if isinstance(records, list) and all(isinstance(r, dict) for r in records):
+                    note_unregistered_deleted(records, registered_paths, registry)
+            except (OSError, ValueError):
+                pass
         return
     with ExitStack() as stack:
         # Preview creates no files. Apply serializes even an initially empty
@@ -140,5 +166,6 @@ def prune(args):
         print(f'{"Pruned" if args.apply else "Would prune"} {count}; retained {len(kept)} missing/uncertain worktree(s).')
         if not args.apply:
             print('Preview only; use --apply to prune. Existing worktrees, branches and data paths are preserved.')
+        note_unregistered_deleted(records, registered_paths, registry)
         if kept:
             raise ValueError('Some missing/uncertain worktrees were retained; inspect KEEP reasons. Other eligible entries were processed.')

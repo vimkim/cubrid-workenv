@@ -55,3 +55,48 @@ allocation cleanup, preservation of live worktrees/branches/external storage,
 partial success, locked/symlink paths, live owners, reset identities, zombie
 handling, and allocation restoration after Git refusal. Native DB utilities are
 stubs; no database compatibility claims are made.
+
+When `allocations.json` contains deleted worktrees absent from `git worktree
+list`, `prune` prints a single informational note pointing to `cub-workenv gc`.
+
+## Reclaim unregistered allocations (`gc`)
+
+```sh
+cub-workenv gc                              # preview
+cub-workenv gc --apply --clean-tmp          # reclaim idle records and clean unbound sockets
+```
+
+`gc` scans `allocations.json` directly. It finds deleted worktrees and existing
+worktrees missing `.cub-workenv`, including worktrees already removed with `git
+worktree remove` or created outside the current repository.
+
+- Preview mode creates no files or lockfiles.
+- Deleted worktrees pass the allocator's `inactive_reason` checks. Existing
+  worktrees missing `.cub-workenv` pass `activity_problem` checks.
+- Busy or uncertain candidates print `KEEP <worktree>: <reason>` and cause a
+  nonzero exit code. Idle candidates print `WOULD RECLAIM` or `RECLAIMED`.
+- With `--apply` and `--clean-tmp`, `gc` unlinks verified unbound CUBRID sockets
+  (`sp_*.sock`, `CUBRID*`, `cubrid_tcp_setup_server*`) inside reclaimed `tmp`
+  directories and removes empty directories. It also removes empty or
+  unbound-socket-only orphan directories under `/tmp/cwe-<uid>/` not referenced
+  by any remaining allocation.
+
+## Deinitialize one worktree (`deinit`)
+
+```sh
+cub-workenv deinit --worktree /path/to/worktree
+cub-workenv deinit --worktree /path/to/worktree --apply --remove-dir
+```
+
+`deinit` verifies inactivity for one worktree before deletion or
+reinitialization. It never kills processes or deletes external databases.
+
+- With `--apply`, `deinit` removes the worktree record from `allocations.json`
+  under `allocations.lock` and `init.lock`, then unlinks verified unbound CUBRID
+  sockets and removes an empty `tmp` directory.
+- With `--remove-dir` and `--apply`, `deinit` removes `.cub-workenv` only when
+  `.cub-workenv/db` is empty and `.cub-workenv` contains no unknown files,
+  unknown directories, or symlinks.
+
+`tests/test_lifecycle.py` verifies `gc` and `deinit` in private Linux PID and
+IPC namespaces.

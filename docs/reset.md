@@ -8,6 +8,14 @@ paths, or their contents. Identity records retain `worktree`, `install`, and
 `tmp`; only the four numeric fields are released. This is explicit maintenance,
 separate from exhaustion-triggered reclamation of deleted worktrees.
 
+When an existing worktree is missing `.cub-workenv`, `reset` and `reset-all`
+verify inactivity and remove that orphaned record from `allocations.json` on
+`--apply` instead of keeping a `reset` stub. In `reset-all`, partial or damaged
+`.cub-workenv` directories are accumulated and reported together before blocking
+the operation. To remove an allocation record and verified control artifacts
+before deleting or reinitializing a worktree, run `cub-workenv deinit`. See
+`docs/prune.md` for `deinit` and `gc`.
+
 ```sh
 # Inspect first; neither command applies changes by default.
 cub-workenv reset --worktree /path/to/source
