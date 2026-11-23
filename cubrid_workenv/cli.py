@@ -24,6 +24,10 @@ def main():
     doctor.add_argument('--install', type=Path, help='expected selected installation')
     doctor.add_argument('--preset', help='expected selected preset')
     doctor.add_argument('--native-error-file', type=Path, help='preserve and explain an existing native error; never reproduce it')
+    doctor.add_argument('--json', action='store_true', help='emit structured schema-1 JSON diagnosis on stdout')
+    clean = commands.add_parser('clean-sockets', help='preview or remove unbound stale Unix sockets in allocation TMP')
+    clean.add_argument('--worktree', type=Path, default=Path.cwd())
+    clean.add_argument('--apply', action='store_true', help='unlink verified unbound user-owned stale socket files')
     init.add_argument('--shm-start', type=lambda value: int(value, 0), default=0x62000000)
     init.add_argument('--shm-end', type=lambda value: int(value, 0), default=0x6200ffff)
     init.add_argument('--java-home', type=Path, default=Path(os.environ['JAVA_HOME']) if os.environ.get('JAVA_HOME') else None,
@@ -77,7 +81,10 @@ def main():
             emit(args)
         elif args.command == 'doctor':
             from .doctor import diagnose
-            diagnose(args)
+            return diagnose(args)
+        elif args.command == 'clean-sockets':
+            from .doctor import clean_sockets
+            return clean_sockets(args)
         elif args.command == 'create-db':
             from .database import create_in_environment
             create_in_environment(args)

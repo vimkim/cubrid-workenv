@@ -3,8 +3,55 @@ import configparser
 import json
 import os
 from pathlib import Path
+import stat
 
 from .database import registrations
+
+
+def is_known_socket_name(name, master_port=None):
+    if type(master_port) is int and name == f'CUBRID{master_port}':
+        return True
+    if name.startswith('sp_') and name.endswith('.sock') and len(name) >= len('sp_.sock'):
+        return True
+    return name.startswith('cubrid_tcp_setup_server')
+
+
+def live_unix_socket_map(tmp_dir, inode_to_pids=None):
+    prefix = str(tmp_dir) + '/'
+    live = {}
+    for line in Path('/proc/net/unix').read_text().splitlines()[1:]:
+        fields = line.split(maxsplit=7)
+        if len(fields) == 8 and fields[7].startswith(prefix):
+            pids = live.setdefault(fields[7], set())
+            if inode_to_pids:
+                pids.update(inode_to_pids.get(fields[6], ()))
+    return live
+
+
+def scan_tmp_sockets(tmp_dir, master_port, live_paths, dir_fd=None):
+    names = sorted(os.listdir(dir_fd) if dir_fd is not None else os.listdir(tmp_dir))
+    entries = []
+    uid = os.getuid()
+    for name in names:
+        if not is_known_socket_name(name, master_port):
+            continue
+        full_path = str(Path(tmp_dir) / name)
+        try:
+            info = os.lstat(name, dir_fd=dir_fd) if dir_fd is not None else os.lstat(full_path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            status = 'symlink'
+        elif not stat.S_ISSOCK(info.st_mode):
+            status = 'non_socket'
+        elif full_path in live_paths:
+            status = 'live'
+        elif info.st_uid != uid:
+            status = 'stale_foreign'
+        else:
+            status = 'stale'
+        entries.append({'name': name, 'path': full_path, 'status': status})
+    return entries
 
 
 def settings_problems(state):
@@ -58,18 +105,28 @@ def database_rows(worktree):
 
 def registry_problems(worktree):
     problems = []
+    databases = []
     try:
         rows = database_rows(worktree)
     except (OSError, ValueError) as error:
-        return {}, [f'Cannot inspect DB registry: {error}']
+        return {}, [], [f'Cannot inspect DB registry: {error}']
     for name, fields in rows.items():
         if len(fields) not in (4, 5):
             problems.append(f'DB {name}: malformed registry row; expected name/data/host/log with optional LOB')
+            databases.append({'name': name, 'host': None, 'data': None, 'log': None, 'lob': None, 'verified': False, 'malformed': True})
             continue
         # Remote and non-file LOB registrations are valid CUBRID extensions;
         # report our inspection boundary, never declare their storage corrupt.
         if fields[2] != 'localhost' or (len(fields) == 5 and not fields[4].startswith('file:')):
-            print(f'DB {name}: remote host or non-file LOB; physical storage not verified')
+            databases.append({
+                'name': name,
+                'host': fields[2],
+                'data': fields[1],
+                'log': fields[3],
+                'lob': fields[4] if len(fields) == 5 else None,
+                'verified': False,
+                'malformed': False,
+            })
             continue
         paths = [Path(fields[1]), Path(fields[3])]
         if len(fields) == 5:
@@ -80,8 +137,16 @@ def registry_problems(worktree):
         for path in (paths[0] / name, paths[1] / (name + '_lgat')):
             if not path.is_file():
                 problems.append(f'DB {name}: missing physical volume or active log {path}; preserve storage and inspect registration manually')
-        print(f'DB {name}: data={paths[0]} log={paths[1]} LOB={paths[2] if len(paths) == 3 else "not registered"} (registration inspection only)')
-    return rows, problems
+        databases.append({
+            'name': name,
+            'host': 'localhost',
+            'data': str(paths[0]),
+            'log': str(paths[1]),
+            'lob': str(paths[2]) if len(paths) == 3 else None,
+            'verified': True,
+            'malformed': False,
+        })
+    return rows, databases, problems
 
 
 def process_snapshot():
@@ -131,9 +196,9 @@ def owner_worktree(pid, processes, records, active_log=None):
     return matches[0] if len(matches) == 1 else None
 
 
-def lock_owners(lines, stat):
+def lock_owners(lines, stat_info):
     """Yield holders for one inode; blocked lock requests are not owners."""
-    identity = (os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino)
+    identity = (os.major(stat_info.st_dev), os.minor(stat_info.st_dev), stat_info.st_ino)
     for line in lines:
         parts = line.split()
         if len(parts) < 6 or parts[1] == '->':
@@ -145,6 +210,16 @@ def lock_owners(lines, stat):
 
 def resource_observations(state, rows):
     problems = []
+    observations = {
+        'process_inspection': None,
+        'resources': {
+            'tcp': [],
+            'unix_sockets': [],
+            'stale_sockets': [],
+            'shm': [],
+            'db_locks': [],
+        },
+    }
     allocation = state['allocation']
     path = Path(state['state_home']) / 'allocations.json'
     try:
@@ -152,7 +227,7 @@ def resource_observations(state, rows):
         if not isinstance(records, list) or not all(isinstance(row, dict) for row in records):
             raise ValueError('expected allocation objects')
     except (OSError, ValueError) as error:
-        return [], {}, [f'Cannot inspect allocation records: {error}']
+        return [], {}, observations, [f'Cannot inspect allocation records: {error}']
     for record in records:
         if record == allocation:
             continue
@@ -161,19 +236,20 @@ def resource_observations(state, rows):
                 if allocation.get(key) is not None and allocation[key] in [record.get(k) for k in keys]:
                     problems.append(f'Allocation conflict: {key}={allocation[key]} also recorded for {record.get("worktree", "unknown worktree")}')
     processes, inaccessible = process_snapshot()
-    print(f'Process inspection: {inaccessible} inaccessible PIDs; absent owner evidence is not proof of inactivity')
-    for pid, (env, _) in processes.items():
+    observations['process_inspection'] = {'inaccessible_pids': inaccessible}
+    inode_to_pids = {}
+    for pid, (env, sockets) in processes.items():
+        for inode in sockets:
+            inode_to_pids.setdefault(inode, set()).add(pid)
         if owner_worktree(pid, processes, records) == state['worktree']:
             value = env.get(b'CUBRID_FILE_LOCK', b'').decode(errors='replace')
             if value.lower() in ('no', 'off', 'false', '0'):
                 problems.append(f'PID {pid} CUBRID_FILE_LOCK={value}: native DB locking is disabled by process environment; correct the launch environment manually before shared storage use')
 
-    def occupied(label, pids):
-        owners = [(pid, owner_worktree(pid, processes, records)) for pid in sorted(pids)]
-        text = ', '.join(f'PID {pid} worktree={owner or "unconfirmed"}' for pid, owner in owners) or 'PID/worktree unconfirmed'
-        print(f'{label}: occupied; {text}')
-        if not owners or any(owner != state['worktree'] for _, owner in owners):
-            problems.append(f'{label}: occupancy conflicts with allocation or owner is unconfirmed; inspect PID and resource manually')
+    def owner_entries(pids):
+        owners = [{'pid': pid, 'worktree': owner_worktree(pid, processes, records)} for pid in sorted(pids)]
+        confirmed = bool(owners) and all(o['worktree'] == state['worktree'] for o in owners)
+        return owners, confirmed
 
     try:
         for table in ('tcp', 'tcp6'):
@@ -181,18 +257,39 @@ def resource_observations(state, rows):
                 fields = line.split()
                 port = int(fields[1].split(':')[1], 16)
                 if port in (allocation['master_port'], allocation['broker_port']) and fields[3] != '06':
-                    occupied(f'TCP {port}', {pid for pid, (_, sockets) in processes.items() if fields[9] in sockets})
-        live_paths = set()
-        for line in Path('/proc/net/unix').read_text().splitlines()[1:]:
-            fields = line.split()
-            if len(fields) >= 8 and fields[7].startswith(allocation['tmp'] + '/'):
-                live_paths.add(fields[7])
-                occupied(f'Unix socket {fields[7]}', {pid for pid, (_, sockets) in processes.items() if fields[6] in sockets})
-        expected_paths = [Path(allocation['tmp']) / f"CUBRID{allocation['master_port']}"]
-        expected_paths.extend(Path(allocation['tmp']) / f'sp_{name}.sock' for name in rows)
-        for socket_path in expected_paths:
-            if (socket_path.exists() or socket_path.is_symlink()) and str(socket_path) not in live_paths:
-                problems.append(f'Unix socket path {socket_path}: stale or unconfirmed filesystem entry; inspect its owner manually before any removal')
+                    owners, confirmed = owner_entries(inode_to_pids.get(fields[9], ()))
+                    observations['resources']['tcp'].append({
+                        'port': port,
+                        'protocol': table,
+                        'owners': owners,
+                        'confirmed': confirmed,
+                    })
+                    if not confirmed:
+                        problems.append(f'TCP {port}: occupancy conflicts with allocation or owner is unconfirmed; inspect PID and resource manually')
+        unix_pids = live_unix_socket_map(allocation['tmp'], inode_to_pids)
+        live_paths = set(unix_pids)
+        for sock_path in sorted(unix_pids):
+            owners, confirmed = owner_entries(unix_pids[sock_path])
+            observations['resources']['unix_sockets'].append({
+                'path': sock_path,
+                'owners': owners,
+                'confirmed': confirmed,
+            })
+            if not confirmed:
+                problems.append(f'Unix socket {sock_path}: occupancy conflicts with allocation or owner is unconfirmed; inspect PID and resource manually')
+        tmp = Path(allocation['tmp'])
+        if tmp.is_symlink():
+            problems.append(f'Allocation TMP path {tmp} is a symlink; inspect manually')
+        elif tmp.is_dir():
+            for entry in scan_tmp_sockets(tmp, allocation['master_port'], live_paths):
+                if entry['status'] == 'stale':
+                    observations['resources']['stale_sockets'].append(entry['path'])
+                    problems.append(f"Unix socket path {entry['path']}: stale or unconfirmed filesystem entry; inspect its owner manually or preview cleanup with cub-workenv clean-sockets")
+                elif entry['status'] == 'stale_foreign':
+                    observations['resources']['stale_sockets'].append(entry['path'])
+                    problems.append(f"Unix socket path {entry['path']}: stale or unconfirmed filesystem entry; inspect its owner manually before any removal")
+                elif entry['status'] in ('symlink', 'non_socket'):
+                    problems.append(f"Unix socket path {entry['path']}: stale or unconfirmed filesystem entry; inspect its owner manually before any removal")
         for line in Path('/proc/sysvipc/shm').read_text().splitlines()[1:]:
             fields = line.split()
             if int(fields[0]) in (allocation['broker_master_shm_id'], allocation['broker_appl_server_shm_id']):
@@ -206,33 +303,44 @@ def resource_observations(state, rows):
                             pids.add(pid)
                     except (OSError, ValueError):
                         pass
-                occupied(f'SysV shared memory {key:#x}', pids)
+                owners, confirmed = owner_entries(pids)
+                observations['resources']['shm'].append({
+                    'key': key,
+                    'key_hex': f'{key:#x}',
+                    'owners': owners,
+                    'confirmed': confirmed,
+                })
+                if not confirmed:
+                    problems.append(f'SysV shared memory {key:#x}: occupancy conflicts with allocation or owner is unconfirmed; inspect PID and resource manually')
         locks = Path('/proc/locks').read_text().splitlines()
         for name, fields in rows.items():
             if len(fields) not in (4, 5) or fields[2] != 'localhost':
                 continue
             active = Path(fields[3]) / (name + '_lgat')
             try:
-                stat = active.stat()
+                stat_info = active.stat()
             except OSError:
                 continue
-            for pid in lock_owners(locks, stat):
+            for pid in lock_owners(locks, stat_info):
                 owner = owner_worktree(pid, processes, records, active)
-                print(f'DB {name}: native active-log lock PID {pid}, worktree={owner or "unconfirmed"}, path={active}; another independent opener must wait for normal release')
+                observations['resources']['db_locks'].append({
+                    'database': name,
+                    'pid': pid,
+                    'worktree': owner,
+                    'path': str(active),
+                })
     except (OSError, ValueError, IndexError) as error:
         problems.append(f'Cannot completely inspect live resources: {error}; inspect manually')
-    return records, processes, problems
+    return records, processes, observations, problems
 
 
 def explain_native_error(path, records, processes):
     """Echo native output verbatim; historical errors alone cannot prove ownership."""
+    import pwd
     import re
     import socket
-    import pwd
     text = path.read_text(errors='replace')
-    print(f'Native error from {path} (preserved):')
-    print(text, end='' if text.endswith('\n') else '\n')
-    confirmed = False
+    confirmed_owners = []
     for match in re.finditer(r'in use by user (\S+) on process (\d+) of host (\S+)', text):
         user, pid, host = match.groups()
         pid = int(pid)
@@ -243,13 +351,16 @@ def explain_native_error(path, records, processes):
                 continue
             for volume in re.findall(r'"([^"\n]+_lgat)"', text):
                 active = Path(volume)
-                stat = active.stat()
-                if pid in lock_owners(Path('/proc/locks').read_text().splitlines(), stat):
+                stat_info = active.stat()
+                if pid in lock_owners(Path('/proc/locks').read_text().splitlines(), stat_info):
                     owner = owner_worktree(pid, processes, records, active)
                     if owner:
-                        print(f'Native owner confirmed now: PID {pid}, worktree={owner}, active log={active}')
-                        confirmed = True
+                        confirmed_owners.append({'pid': pid, 'worktree': owner, 'active_log': str(active)})
         except (OSError, KeyError, ValueError):
             pass
-    if not confirmed:
-        print('Native owner worktree unconfirmed: historical PID/host information is not sufficient; inspect on the named host. No takeover performed.')
+    return {
+        'path': str(path),
+        'text': text,
+        'confirmed_owners': confirmed_owners,
+        'confirmed': bool(confirmed_owners),
+    }

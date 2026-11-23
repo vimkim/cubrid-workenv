@@ -198,3 +198,212 @@ class DoctorTest(unittest.TestCase):
             self.assertIsNone(child.poll())
         finally:
             child.communicate(input='\n', timeout=5)
+
+    def test_live_unix_socket_is_deduplicated_across_connected_peers(self):
+        allocation = self.state['allocation']
+        sock_path = Path(allocation['tmp']) / f"CUBRID{allocation['master_port']}"
+        peers = []
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(sock_path))
+            server.listen(4)
+            for _ in range(2):
+                client = socket.socket(socket.AF_UNIX)
+                client.connect(str(sock_path))
+                conn, _ = server.accept()
+                peers.extend([client, conn])
+            try:
+                text_result = self.doctor()
+                self.assertEqual(text_result.stdout.count(f'Unix socket {sock_path}: occupied;'), 1, text_result.stdout)
+                self.assertIn(f'PID {os.getpid()} worktree=unconfirmed', text_result.stdout)
+                json_result = self.doctor('--json')
+                self.assertEqual(json_result.returncode, 1)
+                self.assertEqual(json_result.stderr, '')
+                data = json.loads(json_result.stdout)
+                self.assertEqual(data['schema'], 1)
+                self.assertFalse(data['ok'])
+                unix_sockets = data['resources']['unix_sockets']
+                self.assertEqual(len(unix_sockets), 1)
+                self.assertEqual(unix_sockets[0]['path'], str(sock_path))
+                self.assertIn(os.getpid(), [o['pid'] for o in unix_sockets[0]['owners']])
+                self.assertEqual(data['resources']['stale_sockets'], [])
+            finally:
+                for sock in peers:
+                    sock.close()
+
+    def test_doctor_json_ready_and_read_only(self):
+        storage = self.root / 'ready-db'
+        storage.mkdir()
+        (storage / 'testdb').touch()
+        (storage / 'testdb_lgat').touch()
+        (self.runtime / 'databases/databases.txt').write_text(f'testdb {storage} localhost {storage} file:{storage}\n')
+        result = self.doctor('--json')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, '')
+        data = json.loads(result.stdout)
+        expected_keys = {
+            'schema', 'ok', 'worktree', 'status', 'stage', 'error', 'install',
+            'preset', 'state_home', 'allocation', 'databases', 'process_inspection',
+            'resources', 'native_error', 'problems',
+        }
+        self.assertEqual(set(data), expected_keys)
+        self.assertEqual(data['schema'], 1)
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['status'], 'ready')
+        self.assertEqual(data['preset'], 'debug')
+        self.assertEqual(data['worktree'], str(self.work))
+        self.assertEqual(data['problems'], [])
+        self.assertEqual(set(data['resources']), {'tcp', 'unix_sockets', 'stale_sockets', 'shm', 'db_locks'})
+        self.assertIsInstance(data['process_inspection']['inaccessible_pids'], int)
+        self.assertEqual(len(data['databases']), 1)
+        self.assertEqual(data['databases'][0]['name'], 'testdb')
+        self.assertTrue(data['databases'][0]['verified'])
+
+    def test_doctor_json_error_states_emit_valid_json_without_stderr(self):
+        native_file = self.root / 'native-err.txt'
+        native_file.write_text('ERROR: test native failure\n')
+
+        uninit = self.root / 'uninit-work'
+        uninit.mkdir()
+        r_uninit = subprocess.run([str(CLI), 'doctor', '--worktree', str(uninit), '--json'], capture_output=True, text=True)
+        self.assertEqual(r_uninit.returncode, 1)
+        self.assertEqual(r_uninit.stderr, '')
+        d_uninit = json.loads(r_uninit.stdout)
+        self.assertEqual((d_uninit['schema'], d_uninit['ok'], d_uninit['status']), (1, False, 'uninitialized'))
+        self.assertTrue(d_uninit['problems'])
+
+        r_mismatch = self.doctor('--preset', 'release', '--native-error-file', str(native_file), '--json')
+        self.assertEqual(r_mismatch.returncode, 1)
+        self.assertEqual(r_mismatch.stderr, '')
+        d_mismatch = json.loads(r_mismatch.stdout)
+        self.assertEqual((d_mismatch['schema'], d_mismatch['ok'], d_mismatch['status']), (1, False, 'ready'))
+        self.assertTrue(any('release' in p for p in d_mismatch['problems']))
+        self.assertEqual(d_mismatch['native_error']['text'], 'ERROR: test native failure\n')
+
+        conf_path = self.runtime / 'conf/cubrid.conf'
+        saved_conf = conf_path.read_text()
+        conf_path.unlink()
+        r_missing = self.doctor('--json')
+        self.assertEqual(r_missing.returncode, 1)
+        self.assertEqual(r_missing.stderr, '')
+        d_missing = json.loads(r_missing.stdout)
+        self.assertFalse(d_missing['ok'])
+        self.assertTrue(any('cubrid.conf' in p for p in d_missing['problems']))
+        conf_path.write_text(saved_conf)
+
+        state_path = self.runtime / 'state.json'
+        saved_state = state_path.read_text()
+        preparing = dict(self.state, status='preparing', stage='database', error='createdb failed')
+        state_path.write_text(json.dumps(preparing))
+        r_prep = self.doctor('--json')
+        self.assertEqual(r_prep.returncode, 1)
+        self.assertEqual(r_prep.stderr, '')
+        d_prep = json.loads(r_prep.stdout)
+        self.assertEqual((d_prep['ok'], d_prep['status'], d_prep['stage'], d_prep['error']),
+                         (False, 'preparing', 'database', 'createdb failed'))
+
+        state_path.write_text('{corrupt')
+        r_corrupt = self.doctor('--json')
+        self.assertEqual(r_corrupt.returncode, 1)
+        self.assertEqual(r_corrupt.stderr, '')
+        d_corrupt = json.loads(r_corrupt.stdout)
+        self.assertEqual((d_corrupt['ok'], d_corrupt['status']), (False, 'invalid'))
+        self.assertTrue(d_corrupt['problems'])
+        state_path.write_text(saved_state)
+
+        reset_state = dict(
+            self.state,
+            status='reset',
+            stage='numeric resources released; explicit init required',
+            allocation={
+                'worktree': str(self.work),
+                'install': self.state['install'],
+                'tmp': self.state['allocation']['tmp'],
+                'status': 'reset',
+            },
+            previous_allocation=self.state['allocation'],
+        )
+        state_path.write_text(json.dumps(reset_state))
+        r_reset = self.doctor('--json')
+        self.assertEqual(r_reset.returncode, 1)
+        self.assertEqual(r_reset.stderr, '')
+        d_reset = json.loads(r_reset.stdout)
+        self.assertEqual((d_reset['schema'], d_reset['ok'], d_reset['status']), (1, False, 'reset'))
+        self.assertTrue(d_reset['problems'])
+        state_path.write_text(saved_state)
+
+    def test_clean_sockets_preview_apply_idempotency_and_safety_refusals(self):
+        allocation = self.state['allocation']
+        tmp = Path(allocation['tmp'])
+        stale_master = tmp / f"CUBRID{allocation['master_port']}"
+        stale_pl = tmp / 'sp_testdb.sock'
+        stale_setup = tmp / 'cubrid_tcp_setup_server_1'
+        live_pl = tmp / 'sp_live.sock'
+        regular_sock_name = tmp / 'sp_regular.sock'
+        keep_txt = tmp / 'keep.txt'
+        target_file = self.root / 'outside-target.txt'
+        target_file.write_text('do-not-delete')
+        symlink_sock = tmp / 'sp_link.sock'
+
+        for path in (stale_master, stale_pl, stale_setup):
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(path))
+        regular_sock_name.write_text('not-a-socket')
+        keep_txt.write_text('unrelated')
+        symlink_sock.symlink_to(target_file)
+
+        with socket.socket(socket.AF_UNIX) as live_sock:
+            live_sock.bind(str(live_pl))
+            live_sock.listen(1)
+
+            doc_text = self.doctor()
+            self.assertEqual(doc_text.returncode, 1)
+            self.assertIn('cub-workenv clean-sockets', doc_text.stdout)
+            for path in (stale_master, stale_pl, stale_setup, live_pl, regular_sock_name, keep_txt, symlink_sock, target_file):
+                self.assertTrue(path.exists() or path.is_symlink())
+
+            doc_json = self.doctor('--json')
+            self.assertEqual(doc_json.returncode, 1)
+            self.assertEqual(doc_json.stderr, '')
+            data = json.loads(doc_json.stdout)
+            self.assertEqual(sorted(data['resources']['stale_sockets']), sorted([str(stale_master), str(stale_pl), str(stale_setup)]))
+            self.assertEqual([u['path'] for u in data['resources']['unix_sockets']], [str(live_pl)])
+
+            preview = subprocess.run([str(CLI), 'clean-sockets', '--worktree', str(self.work)], capture_output=True, text=True)
+            self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+            for path in (stale_master, stale_pl, stale_setup):
+                self.assertIn(f'WOULD REMOVE {path}', preview.stdout)
+                self.assertTrue(path.exists())
+            self.assertIn(f'SKIP {live_pl}:', preview.stdout)
+            self.assertIn(f'SKIP {regular_sock_name}:', preview.stdout)
+            self.assertIn(f'SKIP {symlink_sock}:', preview.stdout)
+
+            applied = subprocess.run([str(CLI), 'clean-sockets', '--worktree', str(self.work), '--apply'], capture_output=True, text=True)
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            for path in (stale_master, stale_pl, stale_setup):
+                self.assertIn(f'REMOVED {path}', applied.stdout)
+                self.assertFalse(path.exists() or path.is_symlink())
+            self.assertTrue(live_pl.exists())
+            self.assertEqual(regular_sock_name.read_text(), 'not-a-socket')
+            self.assertTrue(symlink_sock.is_symlink())
+            self.assertEqual(target_file.read_text(), 'do-not-delete')
+            self.assertEqual(keep_txt.read_text(), 'unrelated')
+
+            rerun = subprocess.run([str(CLI), 'clean-sockets', '--worktree', str(self.work), '--apply'], capture_output=True, text=True)
+            self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+            self.assertIn('No stale Unix sockets to remove', rerun.stdout)
+
+        real_dir = self.root / 'symlink-target-tmp'
+        real_dir.mkdir()
+        foreign_sock = real_dir / 'sp_testdb.sock'
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(foreign_sock))
+        shutil.rmtree(tmp)
+        tmp.symlink_to(real_dir)
+        try:
+            refused = subprocess.run([str(CLI), 'clean-sockets', '--worktree', str(self.work), '--apply'], capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('symlink', refused.stderr.lower())
+            self.assertTrue(foreign_sock.exists())
+        finally:
+            tmp.unlink()
+            tmp.mkdir()
