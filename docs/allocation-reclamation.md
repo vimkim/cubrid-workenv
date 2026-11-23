@@ -8,18 +8,36 @@ inspection, record release and reassignment with other cooperating initializers.
 A record is released only when its worktree path is absent and its ports,
 shared-memory keys, TMP/socket directory and discoverable process references
 show no activity. Both IPv4 and IPv6 TCP bindings count as occupancy. Existing
-worktrees, symlinked or inaccessible paths, remaining TMP entries (even stale
-files), bound Unix sockets (including unlinked paths), and occupied IPC are kept.
-No process, database, socket file, TMP directory or IPC segment is removed.
+worktrees, symlinked or inaccessible paths, live bound Unix sockets in
+`/proc/net/unix` (including unlinked paths), unknown TMP entries (such as
+regular files, subdirectories, symlinks or non-matching socket names), and
+occupied IPC are kept.
 
-The allocator reads Linux `/proc` command lines and, for same-user processes and
-foreign CUBRID/Java candidates, environment and executable/current-directory
-paths. Worktree, installation and TMP paths identify a possible owner; the
-CUBRID master-port environment override also counts. An inspection permission
-failure keeps the allocation. Unrelated foreign daemons are excluded by command
-identity. A restricted `/proc` mount or invisible PID namespace cannot establish
-host-wide absence: run cooperating initialization in the same host namespace.
-This is a point-in-time check, not an OS reservation against later outside use.
+`/proc/net/unix` is checked before inspecting TMP entries. If no live bound
+socket exists under TMP, unbound socket files verified via `lstat()` (never
+following symlinks) against known CUBRID patterns (`sp_*.sock`,
+`CUBRID<master_port>` or `CUBRID[0-9]+` when `master_port` is absent, and
+`cubrid_tcp_setup_server*`) do not block reclamation. `inactive_reason()` stays
+strictly read-only and never removes files, databases, socket files, TMP
+directories or IPC segments. Explicit callers can use `cleanup_inactive_tmp()`
+to verify directory ownership (`O_NOFOLLOW` and `st_uid == getuid()`), confirm
+no live `/proc/net/unix` sockets exist under TMP, unlink only verified unbound
+CUBRID socket files, and `rmdir()` TMP when empty.
+
+The allocator reads Linux `/proc` command lines across all readable PIDs first.
+Foreign-UID processes skip `environ`, `cwd` and `exe` reads after command-line
+matching: other users cannot enter our `0700` TMP directory, and TCP port, SysV
+SHM and `/proc/net/unix` checks independently guard shared host resources. For
+same-UID processes, `environ` and `cwd`/`exe` paths are checked; worktree,
+installation and TMP paths identify a possible owner, and `CUBRID_CUBRID_PORT_ID`
+matching the recorded `master_port` also counts. A same-UID `PermissionError`
+(`EACCES`, for example `PR_SET_DUMPABLE=0` system daemons such as `(sd-pam)` or
+`gnome-keyring-daemon`) is skipped for non-candidate commands, while CUBRID and
+Java candidates (`cub_*`, `cubrid`, `csql`, `java`) still fail closed on
+`PermissionError`. A restricted `/proc` mount or invisible PID namespace cannot
+establish host-wide absence: run cooperating initialization in the same host
+namespace. This is a point-in-time check, not an OS reservation against later
+outside use.
 
 On exhaustion, `allocations-reclamation.json` in `--state-home` records the most
 recent pass as a list of `{allocation, action, reason}` objects. The ordinary
@@ -40,13 +58,18 @@ installation still recorded for another worktree.
 ## Verification
 
 `python3 -m unittest discover -s tests -v` includes a subprocess suite using
-Linux `unshare` and `setpriv`. It creates a private PID/proc namespace and drops
-capabilities so positive process-absence evidence and actual permission denials
+Linux `unshare` and `setpriv` alongside unit tests in `tests/test_reclamation.py`.
+The namespace suite creates a private PID/proc/IPC namespace and drops capabilities
+so positive process-absence evidence and `PR_SET_DUMPABLE=0` permission denials
 are reproducible without inspecting unrelated host processes. TCP, UDS and SysV
-resources are real. Nine CLI/artifact cases cover retention, delayed reclamation,
-IPv6 occupancy, IPC, linked/unlinked sockets, live owners, inaccessible paths and
-processes, dangling symlinks, shared-memory exhaustion and concurrent allocation.
-The wrapper reports a skip if the required Linux namespace tools are unavailable.
+resources are real. Twelve CLI/artifact cases cover retention, delayed
+reclamation, IPv6 occupancy, IPC, live and unbound sockets, unknown TMP entries
+and symlinks, live owners, inaccessible paths, same-UID non-candidate vs
+candidate `EACCES`, shared-memory exhaustion and concurrent allocation. Direct
+unit tests cover foreign-UID `cub_master` `EACCES`, same-UID `EACCES`
+distinction, socket pattern and symlink verification, read-only `inactive_reason`
+behavior, and `cleanup_inactive_tmp`. The namespace wrapper reports a skip if
+the required Linux namespace tools are unavailable.
 
 The fixture executables write native-shaped database registry output only; this
 suite proves allocator behavior, not CUBRID database creation or broker behavior.

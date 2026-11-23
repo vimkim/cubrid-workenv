@@ -119,7 +119,7 @@ class ReclamationTest(unittest.TestCase):
             sock.bind(str(path))
             result = self.init('three')
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('socket/TMP', result.stderr)
+            self.assertIn('live Unix socket', result.stderr)
             self.assertTrue(path.exists())
             path.unlink()
             result = self.init('four')
@@ -162,13 +162,36 @@ class ReclamationTest(unittest.TestCase):
         self.assertIn('symlink', result.stderr)
         self.assertEqual(self.records(), before)
 
-    def test_inaccessible_process_environment_is_uncertain(self):
+    def test_same_uid_non_candidate_eacces_is_skipped(self):
+        import sys
+        self.assertEqual(self.init('one').returncode, 0)
+        first = self.records()[0]
+        process = subprocess.Popen(
+            ['(sd-pam)', '-c',
+             'import ctypes,time; ctypes.CDLL(None).prctl(4,0); print("ready",flush=True); time.sleep(30)'],
+            executable=sys.executable, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), 'ready')
+            shutil.rmtree(self.root / 'one')
+            result = self.init('two')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            records = self.records()
+            self.assertNotIn(first, records)
+            self.assertEqual(records[-1]['master_port'], first['master_port'])
+            self.assertIsNone(process.poll())
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+            process.stdout.close()
+
+    def test_same_uid_cubrid_candidate_eacces_fails_closed(self):
         import sys
         self.assertEqual(self.init('one').returncode, 0)
         before = self.records()
-        process = subprocess.Popen([sys.executable, '-c',
-            'import ctypes,time; ctypes.CDLL(None).prctl(4,0); print("ready",flush=True); time.sleep(30)'],
-            stdout=subprocess.PIPE, text=True)
+        process = subprocess.Popen(
+            ['cub_master', '-c',
+             'import ctypes,time; ctypes.CDLL(None).prctl(4,0); print("ready",flush=True); time.sleep(30)'],
+            executable=sys.executable, stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(process.stdout.readline().strip(), 'ready')
             shutil.rmtree(self.root / 'one')
@@ -181,6 +204,65 @@ class ReclamationTest(unittest.TestCase):
             process.terminate()
             process.wait(timeout=5)
             process.stdout.close()
+
+    def test_unbound_known_cubrid_sockets_allow_reclamation_without_unlinking(self):
+        self.assertEqual(self.init('one').returncode, 0)
+        first = self.records()[0]
+        shutil.rmtree(self.root / 'one')
+        tmp = Path(first['tmp'])
+        sockets = [
+            tmp / 'sp_testdb.sock',
+            tmp / f"CUBRID{first['master_port']}",
+            tmp / 'cubrid_tcp_setup_server_1234',
+        ]
+        for sock_path in sockets:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(sock_path))
+        result = self.init('two')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = self.records()
+        self.assertNotIn(first, records)
+        self.assertEqual(records[-1]['master_port'], first['master_port'])
+        for sock_path in sockets:
+            self.assertTrue(sock_path.exists(), f'{sock_path} must remain after read-only reclamation')
+
+    def test_unknown_tmp_entries_and_symlinks_block_reclamation(self):
+        self.assertEqual(self.init('one').returncode, 0)
+        before = self.records()
+        first = before[0]
+        shutil.rmtree(self.root / 'one')
+        tmp = Path(first['tmp'])
+        external_sock = self.root / 'external.sock'
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(external_sock))
+        cases = [
+            ('regular', tmp / 'notes.txt'),
+            ('fake_sock_file', tmp / 'sp_fake.sock'),
+            ('symlink', tmp / 'sp_link.sock'),
+            ('unknown_sock', tmp / 'other.sock'),
+            ('wrong_port_sock', tmp / f"CUBRID{first['master_port'] + 100}"),
+            ('subdir', tmp / 'subdir'),
+        ]
+        for kind, entry in cases:
+            if kind in ('regular', 'fake_sock_file'):
+                entry.write_text('keep')
+            elif kind == 'symlink':
+                entry.symlink_to(external_sock)
+            elif kind in ('unknown_sock', 'wrong_port_sock'):
+                with socket.socket(socket.AF_UNIX) as sock:
+                    sock.bind(str(entry))
+            elif kind == 'subdir':
+                entry.mkdir()
+            try:
+                result = self.init('two-' + kind)
+                self.assertNotEqual(result.returncode, 0, kind)
+                self.assertIn('socket/TMP', result.stderr, kind)
+                self.assertEqual(self.records(), before, kind)
+            finally:
+                if kind == 'subdir':
+                    entry.rmdir()
+                else:
+                    entry.unlink()
 
     def test_shared_memory_exhaustion_also_reclaims_deleted_records(self):
         options = ('--shm-start', '0x62710000', '--shm-end', '0x62710001',
