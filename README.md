@@ -135,10 +135,15 @@ You can also run `bin/cub-workenv` directly from the checkout.
 | --- | --- |
 | `init` | [Prepare an environment](docs/workflow.md#first-use); `--no-db` defers `testdb` creation. |
 | `create-db NAME` | [Add a database](docs/database-selection.md); `--path` selects external storage. |
+| `unregister-db` | [Preview removal of a DB registration and receipt](docs/database-selection.md) without deleting storage; `--prune-missing` cleans missing local DBs. |
 | `env` | [Emit Bash](docs/workflow.md#first-use) to load a ready environment and check expected selections. |
-| `doctor` | [Inspect selection, storage, and ownership](docs/doctor.md) without changing them. |
+| `switch-preset` | [Switch an idle ready worktree](docs/workflow.md#first-use) to another dedicated installation and preset. |
+| `doctor` | [Inspect selection, storage, and ownership](docs/doctor.md) without changing them; `--json` emits schema-1 JSON. |
+| `clean-sockets` | [Preview removal of unbound stale CUBRID sockets](docs/doctor.md) in the worktree's TMP directory. |
 | `reset` / `reset-all` | [Preview release of ports and SHM assignments](docs/reset.md) for reinitialization. |
 | `prune` | [Preview removal of missing linked worktree registrations](docs/prune.md) and their idle allocations. |
+| `gc` | [Preview reclamation of deleted or orphaned allocations](docs/prune.md) across `allocations.json`; `--clean-tmp` removes unbound sockets and empty TMP directories. |
+| `deinit` | [Preview safe teardown of one worktree's allocation](docs/reset.md) (and empty `.cub-workenv` control files with `--remove-dir`). |
 
 For example, add a database or check the expected selection:
 
@@ -148,8 +153,9 @@ cub-workenv doctor --worktree /path/to/source \
   --install /path/to/dedicated/install --preset debug_gcc
 ```
 
-`reset`, `reset-all`, and `prune` apply changes only with `--apply`, after
-inactivity checks. They do not stop processes or delete database storage.
+`unregister-db`, `clean-sockets`, `reset`, `reset-all`, `prune`, `gc`, and
+`deinit` apply changes only with `--apply`, after inactivity/lock checks. They
+do not stop processes or delete database storage.
 
 ## Verification
 
@@ -231,15 +237,9 @@ container workflow remains independent of host initialization.
 
 These are proposed follow-ups, not implemented features or compatibility promises:
 
-1. **Broaden compatibility evidence.** Run the native acceptance scripts across
-   selected CUBRID/JDK combinations and publish a matrix with exact revisions,
-   failures, and supported operations.
-2. **Benchmark ready-environment loading.** Compare equivalent initialized
+1. **Benchmark ready-environment loading.** Compare equivalent initialized
    environments on the same host, vary retained worktree counts, and report
    median and tail latency separately from initialization cost.
-3. **Expand failure and recovery experiments.** Exercise interrupted preparation,
+2. **Expand failure and recovery experiments.** Exercise interrupted preparation,
    simultaneous first openers, and abnormal shutdown in disposable fixtures;
    document observed recovery boundaries without assuming general automatic repair.
-4. **Provide structured diagnostics.** A versioned machine-readable `doctor`
-   result could let agents and CI consume selection, resource ownership, and
-   visibility limits while preserving read-only behavior and human-readable output.

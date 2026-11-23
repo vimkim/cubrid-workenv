@@ -32,12 +32,12 @@ def _live_unix_socket(tmp):
     return None
 
 
-def _is_known_cubrid_socket_name(name, master_port=None):
+def is_known_cubrid_socket_name(name, master_port=None):
     if name.startswith('sp_') and name.endswith('.sock') and len(name) > len('sp_.sock'):
         return True
     if name.startswith('cubrid_tcp_setup_server'):
         return True
-    if master_port is not None:
+    if type(master_port) is int:
         return name == f'CUBRID{master_port}'
     return bool(re.fullmatch(r'CUBRID[0-9]+', name))
 
@@ -51,7 +51,7 @@ def is_known_cubrid_socket(entry, master_port=None):
         return False
     if not stat.S_ISSOCK(info.st_mode):
         return False
-    return _is_known_cubrid_socket_name(path.name, master_port=master_port)
+    return is_known_cubrid_socket_name(path.name, master_port=master_port)
 
 
 def process_reason(record, ignored_ancestors=()):
@@ -147,10 +147,10 @@ def inactive_reason(record, available, occupied_keys):
         return f'activity inspection uncertain: {error}'
 
 
-def cleanup_inactive_tmp(tmp, master_port=None):
+def cleanup_inactive_tmp(tmp, master_port=None, *, only_if_all_clean=False):
     """Safely unlink verified unbound CUBRID sockets in tmp and rmdir if empty."""
     path = Path(tmp)
-    if not path.is_absolute() or path == Path('/'):
+    if not path.is_absolute() or path == Path('/') or path.resolve() != path:
         return [], False
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -158,22 +158,33 @@ def cleanup_inactive_tmp(tmp, master_port=None):
         return [], False
     removed = []
     dir_removed = False
+    uid = os.getuid()
     try:
         info = os.fstat(fd)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
             return [], False
         try:
             if _live_unix_socket(path):
                 return [], False
         except OSError:
             return [], False
+        eligible = []
         for name in sorted(os.listdir(fd)):
             try:
                 entry_info = os.lstat(name, dir_fd=fd)
             except FileNotFoundError:
                 continue
-            if not stat.S_ISSOCK(entry_info.st_mode) or not _is_known_cubrid_socket_name(name, master_port=master_port):
+            if (
+                stat.S_ISLNK(entry_info.st_mode)
+                or not stat.S_ISSOCK(entry_info.st_mode)
+                or entry_info.st_uid != uid
+                or not is_known_cubrid_socket_name(name, master_port=master_port)
+            ):
+                if only_if_all_clean:
+                    return [], False
                 continue
+            eligible.append(name)
+        for name in eligible:
             try:
                 os.unlink(name, dir_fd=fd)
             except OSError:

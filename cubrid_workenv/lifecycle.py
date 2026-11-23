@@ -8,7 +8,7 @@ import stat
 
 from .allocation import atomic_json, available, occupied_shm_keys
 from .doctor import read_state
-from .reclamation import deleted_path, inactive_reason
+from .reclamation import cleanup_inactive_tmp, deleted_path, inactive_reason
 from .reset import activity_problem, owned_path
 
 CONTROL_FILES = {'state.json', 'env.sh', 'init.lock'}
@@ -19,23 +19,6 @@ def default_state_home(selected_home=None):
     if selected_home is None:
         selected_home = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'cub-workenv'
     return selected_home.expanduser().absolute()
-
-
-def live_unix_sockets():
-    sockets = set()
-    for line in Path('/proc/net/unix').read_text().splitlines()[1:]:
-        fields = line.split(maxsplit=7)
-        if len(fields) == 8:
-            sockets.add(fields[7])
-    return sockets
-
-
-def is_cubrid_socket_name(name):
-    return (
-        (name.startswith('sp_') and name.endswith('.sock'))
-        or name.startswith('CUBRID')
-        or name.startswith('cubrid_tcp_setup_server')
-    )
 
 
 def _validate_record_paths(record):
@@ -55,68 +38,6 @@ def _load_registry(registry):
     return records
 
 
-def clean_tmp_dir(tmp_path, live_sockets=None, *, only_if_all_clean=False):
-    """Unlink verified unbound CUBRID sockets in tmp_path and rmdir if empty."""
-    if tmp_path.is_symlink() or not tmp_path.exists():
-        return False
-    try:
-        info = tmp_path.lstat()
-    except OSError:
-        return False
-    if (
-        info.st_uid != os.getuid()
-        or not stat.S_ISDIR(info.st_mode)
-        or tmp_path.resolve() != tmp_path
-    ):
-        return False
-    live = live_unix_sockets() if live_sockets is None else live_sockets
-    prefix = str(tmp_path) + '/'
-    if any(sock == str(tmp_path) or sock.startswith(prefix) for sock in live):
-        return False
-    try:
-        entries = list(tmp_path.iterdir())
-    except OSError:
-        return False
-    eligible = []
-    all_clean = True
-    for entry in entries:
-        try:
-            entry_info = entry.lstat()
-        except OSError:
-            all_clean = False
-            continue
-        if (
-            stat.S_ISLNK(entry_info.st_mode)
-            or not stat.S_ISSOCK(entry_info.st_mode)
-            or entry_info.st_uid != os.getuid()
-            or not is_cubrid_socket_name(entry.name)
-            or str(entry) in live
-        ):
-            all_clean = False
-            continue
-        eligible.append(entry)
-    if only_if_all_clean and not all_clean:
-        return False
-    fresh_live = live_unix_sockets()
-    if any(sock == str(tmp_path) or sock.startswith(prefix) for sock in fresh_live):
-        return False
-    for entry in eligible:
-        if str(entry) in fresh_live:
-            continue
-        try:
-            entry.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return False
-    try:
-        if not any(tmp_path.iterdir()):
-            tmp_path.rmdir()
-    except OSError:
-        pass
-    return not tmp_path.exists()
-
-
 def clean_orphan_tmp_dirs(remaining_records, tmp_base=None):
     base = tmp_base if tmp_base is not None else (Path('/tmp') / f'cwe-{os.getuid()}')
     if base.is_symlink() or not base.exists():
@@ -128,12 +49,12 @@ def clean_orphan_tmp_dirs(remaining_records, tmp_base=None):
     if info.st_uid != os.getuid() or not stat.S_ISDIR(info.st_mode) or base.resolve() != base:
         return 0
     referenced = {r['tmp'] for r in remaining_records if isinstance(r.get('tmp'), str)}
-    live = live_unix_sockets()
     cleaned = 0
     for entry in sorted(base.iterdir()):
         if str(entry) in referenced:
             continue
-        if clean_tmp_dir(entry, live, only_if_all_clean=True):
+        _, dir_removed = cleanup_inactive_tmp(entry, only_if_all_clean=True)
+        if dir_removed:
             cleaned += 1
     return cleaned
 
@@ -235,7 +156,8 @@ def gc(args, *, tmp_base=None):
             for record, _ in reclaimed:
                 tmp_value = record.get('tmp')
                 if isinstance(tmp_value, str) and Path(tmp_value).is_absolute():
-                    if clean_tmp_dir(Path(tmp_value), only_if_all_clean=False):
+                    _, dir_removed = cleanup_inactive_tmp(Path(tmp_value))
+                    if dir_removed:
                         cleaned += 1
             cleaned += clean_orphan_tmp_dirs(remaining, tmp_base=tmp_base)
         if not candidates and not cleaned:
@@ -397,7 +319,7 @@ def deinit(args):
         if record is not None:
             remaining = [r for r in records if r['worktree'] != str(worktree)]
             atomic_json(registry, remaining)
-            clean_tmp_dir(Path(record['tmp']), only_if_all_clean=False)
+            cleanup_inactive_tmp(Path(record['tmp']))
             print(f'DEINIT {worktree}: removed allocation from {registry}')
         else:
             print(f'DEINIT {worktree}: no allocation recorded in {home}')

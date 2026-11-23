@@ -6,14 +6,7 @@ from pathlib import Path
 import stat
 
 from .database import registrations
-
-
-def is_known_socket_name(name, master_port=None):
-    if type(master_port) is int and name == f'CUBRID{master_port}':
-        return True
-    if name.startswith('sp_') and name.endswith('.sock') and len(name) >= len('sp_.sock'):
-        return True
-    return name.startswith('cubrid_tcp_setup_server')
+from .reclamation import is_known_cubrid_socket_name
 
 
 def live_unix_socket_map(tmp_dir, inode_to_pids=None):
@@ -33,7 +26,7 @@ def scan_tmp_sockets(tmp_dir, master_port, live_paths, dir_fd=None):
     entries = []
     uid = os.getuid()
     for name in names:
-        if not is_known_socket_name(name, master_port):
+        if not is_known_cubrid_socket_name(name, master_port=master_port):
             continue
         full_path = str(Path(tmp_dir) / name)
         try:
