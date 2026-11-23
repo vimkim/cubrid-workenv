@@ -65,11 +65,37 @@ exact registration, storage root and primary-volume device/inode. Default init
 and additional `create-db` use the same path. Reuse never publishes provenance
 for preexisting storage. A retained receipt blocks later reuse of that name
 until the old physical storage and metadata have been explicitly inspected.
-The CLI still offers creation only; a receipt is not permission to delete an
-external DB, a runtime lease or an additional environment-selection authority.
+The CLI now also provides `unregister-db` to clear stale metadata without
+deleting storage; a receipt is not permission to delete an external DB, a
+runtime lease or an additional environment-selection authority.
 
 The companion personal helper accepts automatic deletion only with matching
 provenance and wholly internal physical storage. Older, reused, external, mixed
 or uncertain DBs need manual review. After manual native deletion, preserve the
 old receipt with the reviewed evidence before creating new storage under that
 name; do not remove it merely to bypass a preservation error.
+
+## Unregistering databases
+
+`cub-workenv unregister-db [NAME] [--worktree PATH] [--prune-missing] [--apply]`
+removes metadata entries from `.cub-workenv/databases/databases.txt` and any
+matching `.cub-workenv/created-NAME.json` creation receipt. It is strictly
+read-only preview by default; pass `--apply` to write changes. Physical
+database data, log, and LOB directories on disk are never deleted.
+
+`NAME` and `--prune-missing` are mutually exclusive and one is required:
+
+- **Single database (`NAME`)**: removes only the registration row for `NAME`
+  (preserving exact bytes, line endings, comments, and order of all other rows
+  under `init.lock`) and deletes `.cub-workenv/created-NAME.json` if present.
+  It also succeeds when `NAME` is already absent from `databases.txt` and only
+  a stale `created-NAME.json` receipt remains, unblocking a later `create-db
+  NAME`. It refuses if `<log>/<NAME>_lgat` exists and holds a live lock in
+  `/proc/locks`, and errors if neither a registration row nor a receipt exists.
+- **Prune missing (`--prune-missing`)**: scans `databases.txt` for local
+  `localhost` entries where both the primary volume (`<data>/<name>`) and
+  active log (`<log>/<name>_lgat`) are missing on disk, plus orphan
+  `created-*.json` receipts absent from `databases.txt` whose primary volume is
+  missing. Remote registrations, entries with existing primary or active-log
+  storage, and orphan receipts whose storage still exists or holds a live lock
+  are never touched.
