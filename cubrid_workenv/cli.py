@@ -35,6 +35,14 @@ def main():
     create.add_argument('name')
     create.add_argument('--worktree', type=Path, default=Path.cwd())
     create.add_argument('--path', type=Path)
+    unregister = commands.add_parser(
+        'unregister-db',
+        help='remove database registry row and creation receipt without deleting physical storage (preview by default)')
+    unregister.add_argument('name', nargs='?', help='database name to unregister (mutually exclusive with --prune-missing)')
+    unregister.add_argument('--worktree', type=Path, default=Path.cwd())
+    unregister.add_argument('--prune-missing', action='store_true',
+                            help='unregister local DBs whose primary volume and active log are both missing, plus stale orphan receipts')
+    unregister.add_argument('--apply', action='store_true', help='apply unregistration (preview by default)')
     env = commands.add_parser('env', help='emit bash cleanup and load a completed environment without diagnosis')
     env.add_argument('--worktree', type=Path, default=Path.cwd())
     env.add_argument('--preset')
@@ -66,6 +74,9 @@ def main():
         elif args.command == 'create-db':
             from .database import create_in_environment
             create_in_environment(args)
+        elif args.command == 'unregister-db':
+            from .database import unregister_in_environment
+            unregister_in_environment(args)
         else:
             from .state import initialize
             initialize(args)
