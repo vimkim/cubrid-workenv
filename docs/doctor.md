@@ -22,10 +22,51 @@ native lock is informational: sequential shared DB use is permitted.
 For resource ownership, doctor joins actual socket descriptors or shared-memory
 mappings to PIDs and matches all of CUBRID, CUBRID_CONF_FILE, CUBRID_DATABASES,
 CUBRID_TMP and CUBRID_CUBRID_PORT_ID to the allocation. A recorded allocation
-alone is not proof of the current resource owner. Stale socket paths and occupied
-resources without a confirmed owner require manual inspection. No process scan
-is an atomic snapshot; permissions, PID exits/reuse and other namespaces limit
-inspection. The inaccessible PID count is printed on every full scan.
+alone is not proof of the current resource owner. Live Unix sockets under the
+allocation `tmp` directory are grouped by unique socket path with the union of
+all owning PIDs per path, so each bound socket is reported once rather than
+repeating for each connected peer. Stale socket paths and occupied resources
+without a confirmed owner require manual inspection. No process scan is an atomic
+snapshot; permissions, PID exits/reuse and other namespaces limit inspection.
+The inaccessible PID count is printed on every full scan.
+
+## Machine-readable output (`--json`)
+
+Pass `--json` to emit a versioned schema-1 report on stdout while remaining
+strictly read-only:
+
+```sh
+cub-workenv doctor --worktree /path/to/source --json
+```
+
+The JSON object always contains `schema` (`1`), `ok` (`bool`), `worktree`,
+`status`, `stage`, `error`, `install`, `preset`, `state_home`, `allocation`,
+`databases`, `process_inspection` (`inaccessible_pids`), `resources` (`tcp`,
+`unix_sockets`, `stale_sockets`, `shm`, `db_locks`), `native_error`, and
+`problems`. Even when problems exist (including `uninitialized`, `reset`,
+`preparing`, `invalid`, selection mismatch, or missing artifacts), `doctor --json`
+writes valid JSON to stdout with `ok: false` and non-empty `problems`, exits
+with status `1`, and suppresses plain-text `cub-workenv: ...` stderr errors so
+automation can parse stdout directly.
+
+## Explicit stale socket cleanup (`clean-sockets`)
+
+When `doctor` detects unbound stale socket files under `allocation['tmp']`, it
+hints `cub-workenv clean-sockets` without modifying anything. Use `clean-sockets`
+to preview or remove only verified stale CUBRID socket files:
+
+```sh
+cub-workenv clean-sockets --worktree /path/to/source
+cub-workenv clean-sockets --worktree /path/to/source --apply
+```
+
+Without `--apply`, `clean-sockets` previews candidate removals (`WOULD REMOVE ...`)
+and changes nothing. It inspects only user-owned non-symlink `allocation['tmp']`
+directories and matches `CUBRID<master_port>`, `sp_*.sock`, and
+`cubrid_tcp_setup_server*`. Live sockets bound in `/proc/net/unix`, symlinks,
+regular files, and entries owned by other users are always skipped (`SKIP ...`).
+With `--apply`, it re-verifies ownership, `S_ISSOCK`, and unbound status
+immediately before unlinking each verified stale socket file.
 
 Local file-backed DB registrations are checked with filesystem metadata only.
 Additional DB names and the same name in other environments are allowed.
