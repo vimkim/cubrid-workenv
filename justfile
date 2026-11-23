@@ -4,6 +4,11 @@ default:
 
 alias install := sync
 
+# Show active and dormant status for all allocated workenvs.
+[positional-arguments]
+status *args:
+    @./bin/cub-workenv status "$@"
+
 # Install or refresh an independent cub-workenv command for daily-update-cubrid.
 sync:
     #!/usr/bin/env bash

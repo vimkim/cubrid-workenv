@@ -138,6 +138,7 @@ You can also run `bin/cub-workenv` directly from the checkout.
 | `unregister-db` | [Preview removal of a DB registration and receipt](docs/database-selection.md) without deleting storage; `--prune-missing` cleans missing local DBs. |
 | `env` | [Emit Bash](docs/workflow.md#first-use) to load a ready environment and check expected selections. |
 | `switch-preset` | [Switch an idle ready worktree](docs/workflow.md#first-use) to another dedicated installation and preset. |
+| `status` (`list`) | [Summarize active and dormant workenvs](docs/doctor.md#host-wide-status-status) across `allocations.json` without changing state; `--active`/`--dormant`/`--json` filter or emit schema-1 JSON (`just status` in this checkout). |
 | `doctor` | [Inspect selection, storage, and ownership](docs/doctor.md) without changing them; `--json` emits schema-1 JSON. |
 | `clean-sockets` | [Preview removal of unbound stale CUBRID sockets](docs/doctor.md) in the worktree's TMP directory. |
 | `reset` / `reset-all` | [Preview release of ports and SHM assignments](docs/reset.md) for reinitialization. |

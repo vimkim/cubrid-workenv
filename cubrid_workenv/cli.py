@@ -76,6 +76,16 @@ def main():
     deinit.add_argument('--state-home', type=Path, help='allocation namespace; defaults to recorded state-home or host default')
     deinit.add_argument('--apply', action='store_true', help='remove the allocation record and clean unbound TMP sockets')
     deinit.add_argument('--remove-dir', action='store_true', help='with --apply, remove .cub-workenv when free of DB files and unknown entries')
+    status = commands.add_parser(
+        'status',
+        aliases=['list'],
+        help='show active and dormant status for all allocated workenvs in the host namespace',
+    )
+    status.add_argument('--state-home', type=Path, help='allocation namespace; defaults to host default')
+    status_filter = status.add_mutually_exclusive_group()
+    status_filter.add_argument('--active', action='store_true', help='show only active and conflicted workenvs')
+    status_filter.add_argument('--dormant', action='store_true', help='show only dormant workenvs')
+    status.add_argument('--json', action='store_true', help='emit structured schema-1 JSON status on stdout')
     args = parser.parse_args()
     try:
         if args.command == 'prune':
@@ -87,6 +97,9 @@ def main():
         elif args.command == 'deinit':
             from .lifecycle import deinit
             deinit(args)
+        elif args.command in ('status', 'list'):
+            from .status import status
+            return status(args)
         elif args.command in ('reset', 'reset-all'):
             from .reset import reset
             reset(args)

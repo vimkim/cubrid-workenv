@@ -49,6 +49,45 @@ writes valid JSON to stdout with `ok: false` and non-empty `problems`, exits
 with status `1`, and suppresses plain-text `cub-workenv: ...` stderr errors so
 automation can parse stdout directly.
 
+## Host-wide status (`status`)
+
+`cub-workenv status` (alias `list`, or `just status` in this checkout) summarizes
+every work environment registered in `allocations.json` across repositories in
+one read-only `/proc` pass:
+
+```sh
+cub-workenv status
+cub-workenv status --active
+cub-workenv status --dormant
+cub-workenv status --json
+cub-workenv list --state-home /path/to/state-home
+```
+
+It never creates files or lockfiles, never runs CUBRID, never opens DB volumes,
+never modifies or unlinks stale sockets, and never signals processes.
+
+Each allocation is classified into one of three `activity` values:
+
+- `active`: at least one live TCP port (`master_port`/`broker_port`), live Unix
+  socket under `allocation['tmp']`, SysV SHM segment, or local DB active-log
+  lock is observed and every live resource's PID environment matches that
+  worktree. Shells that merely have `direnv`/environment variables loaded without
+  live sockets, SHM, or DB locks remain `dormant`.
+- `dormant`: no live resources owned by or conflicting with that worktree are
+  observed (including `deleted`, `orphaned`, or `reset` records, and workenvs
+  with only unbound stale sockets).
+- `conflict`: a live TCP port, Unix socket, or SysV SHM segment is held by an
+  unconfirmed or different-worktree PID, or an observed DB active-log lock has
+  an unconfirmed owner.
+
+For shared physical databases, an active-log lock held by a *different confirmed*
+worktree is retained in `resources['db_locks']` for visibility, but does not
+mark a stopped workenv `active` or `conflict`. Entries are sorted by
+`conflict`, then `active`, then `dormant` (ordered by `master_port`, then
+`worktree`). Registry read/validation errors exit with status `1`; with
+`--json`, valid schema-1 JSON (`ok: false`, non-null `error`) is written to
+stdout and stderr stays empty.
+
 ## Explicit stale socket cleanup (`clean-sockets`)
 
 When `doctor` detects unbound stale socket files under `allocation['tmp']`, it
