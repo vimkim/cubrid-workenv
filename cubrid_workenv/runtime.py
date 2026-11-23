@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import tempfile
 
 
 def environment(state):
@@ -46,17 +47,28 @@ def write_settings(state):
 
 
 def write_environment(state):
-    from .loading import CLEAN_SHELL
+    from .loading import CLEAN_SHELL, verified_token
     root = Path(state['worktree']) / '.cub-workenv'
     guard = shlex.quote(str(root / 'state.json'))
+    token = shlex.quote(verified_token(state))
+    preset = shlex.quote(state['preset'])
     # Bind the published artifact to its original ready selection. Check only a
     # small metadata file; full integrity and live-resource inspection is doctor.
     check = ('import json,os,sys; s=json.load(open(sys.argv[1])); '
              'sys.exit(not (s.get("status")=="ready" and s.get("worktree")==sys.argv[2] '
              'and s.get("install")==sys.argv[3] and s.get("preset")==sys.argv[4] '
              'and os.environ.get("PRESET_MODE",sys.argv[4])==sys.argv[4]))')
-    text = '# Source with bash; only completed selected state is loaded.\n' + CLEAN_SHELL
-    text += f"if ! python3 -c {shlex.quote(check)} {guard} {shlex.quote(state['worktree'])} {shlex.quote(state['install'])} {shlex.quote(state['preset'])}; then\n  echo 'cub-workenv: incomplete or mismatched environment; run doctor' >&2\n  return 1\nfi\n"
+    text = '# Source with bash; only completed selected state is loaded.\n'
+    text += '_cwe_verified=${_CWE_VERIFIED:-}\n' + CLEAN_SHELL
+    text += (f'if [[ "$_cwe_verified" == {token} && ( -z "${{PRESET_MODE+x}}" || "$PRESET_MODE" == {preset} ) ]]; then\n'
+             '  unset _cwe_verified\n'
+             'else\n'
+             '  unset _cwe_verified\n'
+             f"  if ! python3 -c {shlex.quote(check)} {guard} {shlex.quote(state['worktree'])} {shlex.quote(state['install'])} {preset}; then\n"
+             "    echo 'cub-workenv: incomplete or mismatched environment; run doctor' >&2\n"
+             '    return 1\n'
+             '  fi\n'
+             'fi\n')
     for key, value in environment(state).items():
         if key == 'PATH':
             text += f'export PATH={shlex.quote(str(Path(state["install"]) / "bin"))}${{PATH:+:$PATH}}\n'
@@ -65,7 +77,20 @@ def write_environment(state):
         else:
             text += f'export {key}={shlex.quote(value)}\n'
     text += 'export CUBRID_RUNTIME_READY=1\n'
-    (root / 'env.sh').write_text(text)
+    target = root / 'env.sh'
+    if target.is_dir():
+        raise IsADirectoryError(f'Cannot overwrite directory {target}')
+    fd, temporary = tempfile.mkstemp(prefix='.env.sh.', dir=root)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def reallocated_settings(state, allocation):

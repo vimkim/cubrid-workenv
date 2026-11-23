@@ -182,5 +182,44 @@ if len(sys.argv) > 1 and sys.argv[1] == 'createdb':
         finally:
             shutil.rmtree(conflict)
 
+    def require_unshare(self):
+        prefix = ['unshare', '--user', '--map-root-user', '--pid', '--fork', '--mount-proc', '--ipc',
+                  'setpriv', '--bounding-set=-all']
+        probe = subprocess.run([*prefix, 'true'], capture_output=True, text=True)
+        if probe.returncode:
+            self.skipTest('Private PID/IPC namespace unavailable: ' + probe.stderr.strip())
+        return prefix
+
+    def test_switch_preset_rejects_other_worktree_install_and_releases_old_install(self):
+        import shutil
+        prefix = self.require_unshare()
+        first = self.root / 'one'
+        second = self.root / 'two'
+        self.assertEqual(self.init(first).returncode, 0)
+        self.assertEqual(self.init(second).returncode, 0)
+        before = {str(p): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+
+        conflict = subprocess.run([*prefix, str(CLI), 'switch-preset', '--worktree', str(first),
+                                   '--preset', 'release', '--install', str(second / 'install')],
+                                  text=True, capture_output=True)
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn('dedicated installation', conflict.stderr)
+        self.assertEqual(before, {str(p): p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+
+        third_install = self.root / 'release-install'
+        shutil.copytree(self.install, third_install)
+        switched = subprocess.run([*prefix, str(CLI), 'switch-preset', '--worktree', str(first),
+                                   '--preset', 'release', '--install', str(third_install)],
+                                  text=True, capture_output=True)
+        self.assertEqual(switched.returncode, 0, switched.stderr)
+
+        third = self.root / 'three'
+        third.mkdir()
+        reused = subprocess.run([str(CLI), 'init', '--worktree', str(third),
+                                 '--install', str(first / 'install'), '--preset', 'debug',
+                                 '--state-home', str(self.root / 'host')],
+                                text=True, capture_output=True)
+        self.assertEqual(reused.returncode, 0, reused.stderr)
+
 if __name__ == '__main__':
     unittest.main()

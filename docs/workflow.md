@@ -42,15 +42,36 @@ To defer DB creation, use `init --no-db` with the same selection arguments, then
 be supplied to init with `--database-registry /path/to/databases.txt`; read
 [DB selection](database-selection.md) before reusing physical storage. Repeating
 init on a ready environment is a no-op, including when different options are
-supplied. It is not a preset change or a request to create a deferred DB.
+supplied. It is not a preset change or a request to create a deferred DB. To
+switch an existing ready worktree to another dedicated installation and preset
+without reallocating ports, SHM keys, TMP, `conf/`, or `databases/`, use
+`cub-workenv switch-preset`:
+
+```sh
+cub-workenv switch-preset --worktree /path/to/source \
+  --preset release_gcc --install /path/to/dedicated/release-install
+```
+
+`switch-preset` requires the worktree to be `ready` with no running CUBRID
+processes, ports, sockets, or SHM segments, and verifies that the target
+installation is executable and not allocated to another worktree. Omitting
+`--java-home` preserves the recorded `java_home`; supplying `--java-home`
+updates it. Repeating `switch-preset` with the same resolved installation,
+preset, and `java_home` is a no-op. After switching, reload your shell
+(`direnv reload` or `source /path/to/source/.cub-workenv/env.sh`) and verify
+build-version compatibility with any preserved databases before starting
+CUBRID services.
 
 With the companion shared loader selected, use `direnv exec . cubrid ...` in a
 noninteractive shell; ordinary interactive entry loads the same environment.
 For custom Bash integration use `cub-workenv env --worktree PATH --preset NAME
 --install PATH`. Evaluate its stdout even on failure to clear inherited runtime
 selection, and preserve its failed exit status; do not continue running DB
-commands after failed loading. Direct `source env.sh` checks readiness only;
-explicit expected-selection checks are provided by `env` and `doctor`.
+commands after failed loading. `cub-workenv env` validates `state.json` once in
+the CLI process and passes a one-shot verification marker so sourcing `env.sh`
+does not spawn a duplicate Python process. Direct `source env.sh` still runs the
+full Python metadata guard; explicit expected-selection checks are provided by
+`env` and `doctor`.
 
 A→B switching must select B's dedicated install, configuration, registry, TMP and
 master port together. The same `testdb` name may contain different data in each.
@@ -74,7 +95,7 @@ See [doctor](doctor.md) for live-owner criteria and native locking prerequisites
 | Observation | Manual action and completion criterion |
 | --- | --- |
 | No installation | Build/install the selected preset; rerun explicit init only after its binaries exist. |
-| Preset/install mismatch | Restore the intended recorded selection and rerun doctor. A transition to another build needs separate compatibility review; repeated init does not perform it. |
+| Preset/install mismatch | Run `cub-workenv switch-preset` after stopping services and verifying database compatibility, or restore the intended recorded selection and rerun doctor. |
 | Pool exhausted | Read the named pool/owner report and recorded stage. Choose a known-safe explicit range, then handle incomplete state below before retrying. |
 | Incomplete at allocation, no allocation or DB exists | Apply the bounded pre-allocation procedure below. |
 | Failure after allocation or DB preparation | Preserve state, allocation, configuration, registry, native logs and all storage. Diagnose the exact failure. Continue only with a separately reviewed recovery that accounts for every allocated resource and DB; this release has no automatic resume/repair. |

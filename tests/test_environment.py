@@ -13,6 +13,7 @@ class EnvironmentTest(unittest.TestCase):
     setUp = test_cli.AllocationAndPreservationTest.setUp
     tearDown = test_cli.AllocationAndPreservationTest.tearDown
     init = test_cli.AllocationAndPreservationTest.init
+    require_unshare = test_cli.AllocationAndPreservationTest.require_unshare
     def test_loading_preserves_tools_and_rejects_partial_inherited_runtime(self):
         worktree = self.root / 'source'
         result = self.init(worktree)
@@ -61,6 +62,7 @@ class EnvironmentTest(unittest.TestCase):
                                     text=True, capture_output=True)
             if expected:
                 self.assertIn('doctor', result.stderr)
+                self.assertIn('cub-workenv switch-preset', result.stderr)
                 self.assertEqual(loaded.stdout, 'ready=0 tmp=')
             else:
                 self.assertIn('ready=1 tmp=', loaded.stdout)
@@ -72,3 +74,117 @@ class EnvironmentTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('init explicitly', result.stderr)
         self.assertEqual(list(worktree.iterdir()), [])
+
+    def test_env_skips_duplicate_python_while_direct_source_enforces_guard(self):
+        worktree = self.root / 'source'
+        self.assertEqual(self.init(worktree).returncode, 0)
+        artifact = worktree / '.cub-workenv/env.sh'
+        spy_bin = self.root / 'spy-bin'
+        spy_bin.mkdir()
+        spy_log = self.root / 'python-calls.log'
+        spy = spy_bin / 'python3'
+        spy.write_text('#!/bin/sh\nprintf "called\\n" >> "$CWE_SPY_LOG"\nexec /usr/bin/python3 "$@"\n')
+        spy.chmod(0o755)
+        env = dict(os.environ, PATH=f'{spy_bin}:{os.environ["PATH"]}',
+                   CWE_SPY_LOG=str(spy_log), PRESET_MODE='debug')
+
+        loaded_cli = subprocess.run([str(CLI), 'env', '--worktree', str(worktree), '--preset', 'debug'],
+                                    text=True, capture_output=True)
+        self.assertEqual(loaded_cli.returncode, 0, loaded_cli.stderr)
+        self.assertIn('_CWE_VERIFIED=', loaded_cli.stdout)
+
+        # Using cub-workenv env skips the second python3 startup and unsets _CWE_VERIFIED.
+        via_env = subprocess.run(
+            ['bash', '-c', loaded_cli.stdout + '\nprintf "ready=%s leaked=%s" "${CUBRID_RUNTIME_READY:-}" "${_CWE_VERIFIED+set}${_cwe_verified+set}"'],
+            env=env, text=True, capture_output=True)
+        self.assertEqual(via_env.returncode, 0, via_env.stderr)
+        self.assertEqual(via_env.stdout, 'ready=1 leaked=')
+        self.assertFalse(spy_log.exists())
+
+        # Direct source after env cannot reuse a stale _CWE_VERIFIED and runs python3 once.
+        after_env = subprocess.run(
+            ['bash', '-c', loaded_cli.stdout + '\nsource "$1"\nprintf "ready=%s" "${CUBRID_RUNTIME_READY:-}"', 'bash', str(artifact)],
+            env=env, text=True, capture_output=True)
+        self.assertEqual(after_env.returncode, 0, after_env.stderr)
+        self.assertEqual(after_env.stdout, 'ready=1')
+        self.assertEqual(spy_log.read_text().splitlines(), ['called'])
+
+        # Mismatched PRESET_MODE still fails even when _CWE_VERIFIED matches state.json.
+        bad_preset = subprocess.run(
+            ['bash', '-c', loaded_cli.stdout + '\nstatus=$?\nprintf "status=%s ready=%s" "$status" "${CUBRID_RUNTIME_READY:-}"'],
+            env=dict(env, PRESET_MODE='release'), text=True, capture_output=True)
+        self.assertEqual(bad_preset.stdout, 'status=1 ready=0')
+        self.assertEqual(len(spy_log.read_text().splitlines()), 2)
+
+        # Failed cub-workenv env clears any stale _CWE_VERIFIED in the shell.
+        failed_env = subprocess.run([str(CLI), 'env', '--worktree', str(worktree), '--preset', 'release'],
+                                    text=True, capture_output=True)
+        self.assertNotEqual(failed_env.returncode, 0)
+        cleared = subprocess.run(
+            ['bash', '-c', '_CWE_VERIFIED=stale\n' + failed_env.stdout + '\nprintf "ready=%s leaked=%s" "${CUBRID_RUNTIME_READY:-}" "${_CWE_VERIFIED+set}"'],
+            text=True, capture_output=True)
+        self.assertEqual(cleared.stdout, 'ready=0 leaked=')
+
+        # Direct source without cub-workenv env runs the python3 guard and catches incomplete state.
+        spy_log.unlink()
+        direct = subprocess.run(
+            ['bash', '-c', 'source "$1"\nprintf "ready=%s" "${CUBRID_RUNTIME_READY:-}"', 'bash', str(artifact)],
+            env=env, text=True, capture_output=True)
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        self.assertEqual(direct.stdout, 'ready=1')
+        self.assertEqual(spy_log.read_text().splitlines(), ['called'])
+
+        state_path = worktree / '.cub-workenv/state.json'
+        state = json.loads(state_path.read_text())
+        state['status'] = 'preparing'
+        state_path.write_text(json.dumps(state))
+        broken = subprocess.run(
+            ['bash', '-c', 'source "$1"; status=$?; printf "ready=%s" "${CUBRID_RUNTIME_READY:-}"; exit "$status"', 'bash', str(artifact)],
+            env=env, text=True, capture_output=True)
+        self.assertNotEqual(broken.returncode, 0)
+        self.assertEqual(broken.stdout, 'ready=0')
+        self.assertEqual(len(spy_log.read_text().splitlines()), 2)
+
+    def test_env_loads_updated_selection_after_switch_preset(self):
+        import shutil
+        prefix = self.require_unshare()
+        worktree = self.root / 'source'
+        self.assertEqual(self.init(worktree).returncode, 0)
+        old_state = json.loads((worktree / '.cub-workenv/state.json').read_text())
+        old_install = Path(old_state['install'])
+        new_install = self.root / 'release-install'
+        shutil.copytree(self.install, new_install)
+
+        switched = subprocess.run([*prefix, str(CLI), 'switch-preset', '--worktree', str(worktree),
+                                   '--preset', 'release', '--install', str(new_install)],
+                                  text=True, capture_output=True)
+        self.assertEqual(switched.returncode, 0, switched.stderr)
+
+        stale = subprocess.run([str(CLI), 'env', '--worktree', str(worktree),
+                                '--preset', 'debug', '--install', str(old_install)],
+                               text=True, capture_output=True)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn('cub-workenv switch-preset', stale.stderr)
+        self.assertIn('doctor', stale.stderr)
+
+        current = subprocess.run([str(CLI), 'env', '--worktree', str(worktree),
+                                  '--preset', 'release', '--install', str(new_install)],
+                                 text=True, capture_output=True)
+        self.assertEqual(current.returncode, 0, current.stderr)
+        env = dict(os.environ, CUBRID=str(old_install), PRESET_MODE='release',
+                   PATH=f'{old_install / "bin"}:/tools/bin:/usr/bin:/bin',
+                   LD_LIBRARY_PATH=f'{old_install / "lib"}:/tools/lib')
+        loaded = subprocess.run(
+            ['bash', '-c', current.stdout + '\n/usr/bin/python3 -c "import os,json; print(json.dumps(dict(os.environ)))"'],
+            env=env, text=True, capture_output=True)
+        self.assertEqual(loaded.returncode, 0, loaded.stderr)
+        values = json.loads(loaded.stdout)
+        self.assertEqual(values['CUBRID'], str(new_install))
+        self.assertEqual(values['CUBRID_TMP'], old_state['allocation']['tmp'])
+        self.assertEqual(values['CUBRID_CUBRID_PORT_ID'], str(old_state['allocation']['master_port']))
+        self.assertIn(str(new_install / 'bin'), values['PATH'])
+        self.assertNotIn(str(old_install / 'bin'), values['PATH'])
+        self.assertIn('/tools/bin', values['PATH'])
+        self.assertIn(str(new_install / 'lib'), values['LD_LIBRARY_PATH'])
+        self.assertNotIn(str(old_install / 'lib'), values['LD_LIBRARY_PATH'])
+        self.assertIn('/tools/lib', values['LD_LIBRARY_PATH'])
