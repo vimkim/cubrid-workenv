@@ -1,0 +1,153 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "How cubrid-workenv works",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "output": "how-it-works.html",
+    "repository": {
+      "url": "https://github.com/vimkim/cubrid-workenv.git",
+      "provider": "github",
+      "revision": "6019f9e349d372b9018bd1f703e8bd53da37295b"
+    },
+    "legend": {
+      "entries": {
+        "frontend": { "label": "CLI / shell" },
+        "database": { "label": "Host registry" },
+        "backend": { "label": "Config & DB" },
+        "external": { "label": "Native CUBRID" },
+        "security": { "label": "Inspect / reclaim" }
+      }
+    }
+  },
+  "lanes": [
+    { "id": "cli", "label": "CLI & Shell Entry" },
+    { "id": "host", "label": "Host Allocator & Runtime" },
+    { "id": "safety", "label": "Read-Only & Lifecycle", "variant": "exception" }
+  ],
+  "phases": [
+    { "id": "prepare", "label": "1. Prepare & Allocate", "fromCol": 0, "toCol": 2, "variant": "emphasis" },
+    { "id": "load", "label": "2. Load Environment", "fromCol": 3, "toCol": 3 },
+    { "id": "operate", "label": "3. Run, Inspect & Reclaim", "fromCol": 4, "toCol": 4, "variant": "dashed" }
+  ],
+  "mainPath": [
+    "init_cmd",
+    "alloc_reg",
+    "runtime_cfg",
+    "env_load",
+    "native_cli"
+  ],
+  "nodes": [
+    {
+      "id": "init_cmd",
+      "lane": "cli",
+      "col": 0,
+      "type": "frontend",
+      "label": "cub-workenv init",
+      "sublabel": "install + preset + worktree",
+      "sources": [
+        { "path": "cubrid_workenv/cli.py", "line": 14, "end_line": 35 },
+        { "path": "cubrid_workenv/state.py", "line": 11, "end_line": 53 }
+      ]
+    },
+    {
+      "id": "alloc_reg",
+      "lane": "host",
+      "col": 1,
+      "type": "database",
+      "label": "Allocation Registry",
+      "sublabel": "ports, SHM keys, short TMP",
+      "sources": [
+        { "path": "cubrid_workenv/allocation.py", "line": 52, "end_line": 145 }
+      ]
+    },
+    {
+      "id": "runtime_cfg",
+      "lane": "host",
+      "col": 2,
+      "type": "backend",
+      "label": "Settings & DB",
+      "sublabel": "conf/, env.sh, testdb",
+      "sources": [
+        { "path": "cubrid_workenv/runtime.py", "line": 28, "end_line": 92 },
+        { "path": "cubrid_workenv/database.py", "line": 12, "end_line": 71 }
+      ]
+    },
+    {
+      "id": "env_load",
+      "lane": "cli",
+      "col": 3,
+      "type": "frontend",
+      "label": "source env.sh",
+      "sublabel": "clears inherited CUBRID*",
+      "sources": [
+        { "path": "cubrid_workenv/loading.py", "line": 9, "end_line": 74 }
+      ]
+    },
+    {
+      "id": "native_cli",
+      "lane": "host",
+      "col": 4,
+      "type": "external",
+      "label": "cubrid / csql",
+      "sublabel": "dedicated install + sockets",
+      "sources": [
+        { "path": "cubrid_workenv/runtime.py", "line": 9, "end_line": 26 },
+        { "path": "cubrid_workenv/state.py", "line": 138, "end_line": 145 }
+      ]
+    },
+    {
+      "id": "doctor_status",
+      "lane": "safety",
+      "col": 3,
+      "type": "security",
+      "label": "doctor / status",
+      "sublabel": "read-only host inspection",
+      "sources": [
+        { "path": "cubrid_workenv/doctor.py", "line": 19, "end_line": 57 },
+        { "path": "cubrid_workenv/status.py", "line": 1, "end_line": 25 }
+      ]
+    },
+    {
+      "id": "lifecycle_gc",
+      "lane": "safety",
+      "col": 4,
+      "type": "security",
+      "label": "reset / prune / gc",
+      "sublabel": "preview first; --apply",
+      "sources": [
+        { "path": "cubrid_workenv/lifecycle.py", "line": 95, "end_line": 171 },
+        { "path": "cubrid_workenv/cli.py", "line": 61, "end_line": 79 }
+      ]
+    }
+  ],
+  "edges": [
+    { "id": "init-to-alloc", "from": "init_cmd", "to": "alloc_reg", "label": "flock lockfile", "variant": "emphasis" },
+    { "id": "alloc-to-cfg", "from": "alloc_reg", "to": "runtime_cfg", "label": "ports + SHM + TMP", "variant": "emphasis" },
+    { "id": "cfg-to-env", "from": "runtime_cfg", "to": "env_load", "label": "ready + env.sh", "variant": "emphasis" },
+    { "id": "env-to-native", "from": "env_load", "to": "native_cli", "label": "selected env", "variant": "emphasis" },
+    { "id": "env-to-doctor", "from": "env_load", "to": "doctor_status", "label": "mismatch / check", "variant": "security", "role": "branch" },
+    { "id": "cfg-to-doctor", "from": "runtime_cfg", "to": "doctor_status", "label": "state.json", "variant": "dashed" },
+    { "id": "alloc-to-gc", "from": "alloc_reg", "to": "lifecycle_gc", "label": "idle / deleted", "variant": "security", "role": "branch" },
+    { "id": "doctor-to-gc", "from": "doctor_status", "to": "lifecycle_gc", "label": "manual recovery", "variant": "dashed" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Shared Host Namespace",
+      "items": [
+        "Defaults to ${XDG_STATE_HOME:-~/.local/state}/cub-workenv",
+        "Stopped workenvs keep assignments; init is not an OS sandbox"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Preview Before Mutating",
+      "items": [
+        "unregister-db, clean-sockets, reset, prune, gc, deinit need --apply",
+        "Never stops running processes or deletes physical database storage"
+      ]
+    }
+  ]
+}

@@ -10,14 +10,14 @@
   <!-- Palette: deep teal, warm white, mint, sand, muted sage. -->
   <rect width="1200" height="550" rx="20" fill="#102a30"/>
 
-  <g id="heading" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <g id="heading" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI Variable&quot;, &quot;Segoe UI&quot;, &quot;Noto Sans&quot;, &quot;Liberation Sans&quot;, &quot;Malgun Gothic&quot;, sans-serif">
     <text x="56" y="61" fill="#adc1bf" font-size="20" letter-spacing="3">CUBRID / HOST WORK ENVIRONMENTS</text>
     <text x="56" y="136" fill="#f1f6f3" font-size="58" font-weight="700" letter-spacing="-1">Same name. Separate databases.</text>
     <path d="M56 179H1144" stroke="#adc1bf" stroke-opacity="0.3" stroke-width="2"/>
   </g>
 
   <!-- Each lane has its own install, database and observed SQL value. -->
-  <g id="worktree-a" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <g id="worktree-a" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI Variable&quot;, &quot;Segoe UI&quot;, &quot;Noto Sans&quot;, &quot;Liberation Sans&quot;, &quot;Malgun Gothic&quot;, sans-serif">
     <path d="M56 225V329H78" fill="none" stroke="#75d6bf" stroke-width="3"/>
     <text x="86" y="296" fill="#f1f6f3" font-size="40" font-weight="600">worktree A</text>
     <path d="M350 281H390M380 271L390 281L380 291" fill="none" stroke="#75d6bf" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
@@ -32,10 +32,10 @@
     </g>
     <text x="816" y="311" text-anchor="middle" fill="#f1f6f3" font-size="40" font-weight="600">testdb</text>
     <path d="M950 281H992M982 271L992 281L982 291" fill="none" stroke="#75d6bf" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="1020" y="302" fill="#75d6bf" font-size="60" font-weight="600" font-family="ui-monospace, 'SFMono-Regular', Menlo, monospace">111</text>
+    <text x="1020" y="302" fill="#75d6bf" font-size="60" font-weight="600" font-family="ui-monospace, &quot;Cascadia Mono&quot;, &quot;Cascadia Code&quot;, Consolas, &quot;SF Mono&quot;, SFMono-Regular, Menlo, &quot;Liberation Mono&quot;, &quot;DejaVu Sans Mono&quot;, &quot;Malgun Gothic&quot;, monospace">111</text>
   </g>
 
-  <g id="worktree-b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <g id="worktree-b" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI Variable&quot;, &quot;Segoe UI&quot;, &quot;Noto Sans&quot;, &quot;Liberation Sans&quot;, &quot;Malgun Gothic&quot;, sans-serif">
     <path d="M56 385V489H78" fill="none" stroke="#e0b780" stroke-width="3"/>
     <text x="86" y="456" fill="#f1f6f3" font-size="40" font-weight="600">worktree B</text>
     <path d="M350 441H390M380 431L390 441L380 451" fill="none" stroke="#e0b780" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
@@ -50,6 +50,6 @@
     </g>
     <text x="816" y="471" text-anchor="middle" fill="#f1f6f3" font-size="40" font-weight="600">testdb</text>
     <path d="M950 441H992M982 431L992 441L982 451" fill="none" stroke="#e0b780" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="1020" y="462" fill="#e0b780" font-size="60" font-weight="600" font-family="ui-monospace, 'SFMono-Regular', Menlo, monospace">222</text>
+    <text x="1020" y="462" fill="#e0b780" font-size="60" font-weight="600" font-family="ui-monospace, &quot;Cascadia Mono&quot;, &quot;Cascadia Code&quot;, Consolas, &quot;SF Mono&quot;, SFMono-Regular, Menlo, &quot;Liberation Mono&quot;, &quot;DejaVu Sans Mono&quot;, &quot;Malgun Gothic&quot;, monospace">222</text>
   </g>
 </svg>
